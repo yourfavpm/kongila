@@ -1,5 +1,8 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { getSupabaseClient } from '@kongila/database';
+import { getSupabaseClient,
+  secretsMatch,
+  bearerFrom
+} from '@kongila/database';
 import { interviewInstant, formatInstantInZone } from '@kongila/utils';
 import { isLiveInterview } from '@kongila/workflows';
 import { sendEmail, emailIsConfigured } from '@kongila/notifications';
@@ -48,12 +51,12 @@ const WINDOWS: Window[] = [
   { column: 'reminder_1h_sent_at', leadMinutes: 60, toleranceMinutes: 30, label: 'in about an hour' }
 ];
 
+// Compared in constant time: `===` returns sooner the earlier a guess goes
+// wrong, which leaks the secret a character at a time.
 function authorised(req: NextApiRequest): boolean {
   const secret = process.env.CRON_SECRET;
-  if (!secret) return false;
-  const provided = req.headers['x-cron-secret']
-    || (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-  return provided === secret;
+  return secretsMatch(req.headers['x-cron-secret'], secret)
+    || secretsMatch(bearerFrom(req.headers.authorization), secret);
 }
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {

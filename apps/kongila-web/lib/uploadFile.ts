@@ -1,57 +1,66 @@
 import { apiFetch } from './apiFetch';
-import { supabase } from './supabaseClient';
 
+/**
+ * Puts a file in storage and hands back what to record against it.
+ *
+ * Two steps, both necessary. The server issues a signed URL good for one
+ * upload to one path, because a browser choosing its own object path is a
+ * browser that can write into somebody else's folder. The browser then PUTs
+ * the bytes straight to storage, so a 25MB contract never passes through an
+ * API route with a 4MB body limit.
+ */
 export interface UploadedFile {
-  /** Store this against the record. Reads swap it for a signed link. */
   url: string;
-  /** The object path inside the bucket. */
-  path: string;
-  bucket: string;
   name: string;
   size: number;
   contentType: string;
 }
 
-/**
- * Uploads one file through the server.
- *
- * The browser used to pick the object path itself and upload with the anon
- * key, so a path could be aimed at another person's folder. Now the server
- * decides the path from the signed-in session and hands back a signed URL
- * good for that one upload.
- *
- * `kind` is one of the kinds the upload route knows: talent_document,
- * talent_avatar, message_attachment, compliance_document. It decides the
- * bucket, the folder, the size limit and the accepted file types.
- */
 export async function uploadFile(kind: string, file: File): Promise<UploadedFile> {
-  const contentType = file.type || 'application/octet-stream';
-
-  const start = await apiFetch('/api/uploads', {
+  const started = await apiFetch('/api/uploads', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       kind,
       fileName: file.name,
-      contentType,
+      contentType: file.type || 'application/octet-stream',
       size: file.size
     })
   });
 
-  const ticket = await start.json().catch(() => ({}));
-  if (!start.ok) throw new Error(ticket?.error || 'That file could not be uploaded.');
+  const ticket = await started.json().catch(() => ({}));
+  if (!started.ok) {
+    throw new Error(ticket?.error || 'That file could not be uploaded.');
+  }
 
-  const { error } = await supabase.storage
-    .from(ticket.bucket)
-    .uploadToSignedUrl(ticket.path, ticket.token, file, { contentType });
+  const put = await fetch(ticket.signedUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    body: file
+  });
 
-  if (error) throw new Error(`That file could not be uploaded: ${error.message}`);
+  if (!put.ok) {
+    throw new Error(`The upload did not finish (${put.status}). Try again.`);
+  }
 
   return {
     url: ticket.storedUrl,
-    path: ticket.path,
-    bucket: ticket.bucket,
     name: file.name,
     size: file.size,
-    contentType
+    contentType: file.type || 'application/octet-stream'
   };
+}
+
+/** What the file pickers in this app accept for a signed contract. */
+export const CONTRACT_FILE_TYPES =
+  '.pdf,.doc,.docx,.png,.jpg,.jpeg,application/pdf,application/msword,image/png,image/jpeg,'
+  + 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+/** A size in the words a person uses. */
+export function fileSizeLabel(bytes?: number | null): string {
+  const size = Number(bytes);
+  if (!Number.isFinite(size) || size <= 0) return '';
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }

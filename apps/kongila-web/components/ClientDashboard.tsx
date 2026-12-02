@@ -19,6 +19,7 @@ import RequestInterviewDrawer from "./RequestInterviewDrawer";
 import MakeOfferDrawer from "./MakeOfferDrawer";
 import TalentProfileDrawer from "./TalentProfileDrawer";
 import MyTeamPanel from "./MyTeamPanel";
+import ContractSigningPanel from "./ContractSigningPanel";
 import ClientSettingsPanel from "./ClientSettingsPanel";
 import ClientNotificationsPanel from "./ClientNotificationsPanel";
 import ClientSupportPanel from "./ClientSupportPanel";
@@ -5996,16 +5997,50 @@ export default function ClientDashboard({
                                         }
                                       }}
                                     />;
-      case 'contracts':
+      case 'contracts': {
+        /**
+         * Contracts waiting on this client, above the team they already have.
+         *
+         * A contract that needs signing is a thing to do, and burying it
+         * under a list of people already working is how it sits unsigned for
+         * a fortnight. Anything already in force is the team panel below.
+         */
+        const awaitingSignature = (contracts || []).filter((contract: any) =>
+          ['pending_signatures', 'talent_signed', 'client_signed', 'pending']
+            .includes(String(contract.status || '').toLowerCase()));
+
         return (
-          <MyTeamPanel
-            currentUser={currentUser}
-            contracts={contracts}
-            talents={talents}
-            requests={requests}
-            onAddRequest={onAddRequest}
-          />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+            {awaitingSignature.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 800, color: '#182B49' }}>
+                    Waiting for your signature
+                  </h2>
+                  <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#64748B' }}>
+                    Download the contract, sign it, and upload the signed copy.
+                  </p>
+                </div>
+                {awaitingSignature.map((contract: any) => (
+                  <ContractSigningPanel
+                    key={contract.id}
+                    contractId={String(contract.id)}
+                    roleTitle={contract.role_title || contract.roleTitle}
+                  />
+                ))}
+              </div>
+            )}
+
+            <MyTeamPanel
+              currentUser={currentUser}
+              contracts={contracts}
+              talents={talents}
+              requests={requests}
+              onAddRequest={onAddRequest}
+            />
+          </div>
         );
+      }
       case 'billing':        return renderBilling();
       case 'messaging':      return renderMessaging();
       case 'profile':

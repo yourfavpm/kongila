@@ -164,7 +164,7 @@ export function getSupabaseClient() {
 // route turns that into a 401. Never trust a user id from a request body.
 
 export type { RequestActor } from './scope';
-export { scopeDbForUser, filterWritableDb, filterDbByPermissions, SCOPED_RESOURCES, isScopedResource } from './scope';
+export { scopeDbForUser, filterWritableDb, filterDbByPermissions, SCOPED_RESOURCES, isScopedResource, contractForClient, contractForTalent, contractVisibleToTalent, invoiceVisibleToClient, invoiceForClient } from './scope';
 export type { ScopedResource } from './scope';
 export { parseStorageUrl, clearSignedUrlCache } from './signedUrls';
 
@@ -246,7 +246,14 @@ export async function getRequestUser(req: { headers?: any }): Promise<Actor | nu
   // A suspended account keeps a valid token until it expires. Check the row.
   if (userRow?.status && String(userRow.status).toLowerCase() === 'suspended') return null;
 
-  const role = normalizeRoleValue(userRow?.role || authData.user.user_metadata?.role);
+  // The role comes from public.users and nowhere else. user_metadata is
+  // written by the person signing up (supabase.auth.signUp options.data, with
+  // the public anon key), so falling back to it let anyone register with
+  // role 'super_admin', skip provisioning, and pass every admin check. No row
+  // means no access: provisioning uses getAuthenticatedUserId, and operator
+  // creation always inserts the row.
+  if (!userRow) return null;
+  const role = normalizeRoleValue(userRow.role);
   if (!role) return null;
 
   let kind: Actor['kind'];
@@ -293,6 +300,15 @@ export async function getRequestUser(req: { headers?: any }): Promise<Actor | nu
       // worse than one running on the permissions the release came with.
       console.warn(`[auth] could not resolve permissions, using defaults: ${error?.message}`);
       permissions = effectivePermissions(role);
+    }
+
+    // An operator still on a temporary password can sign in and reach the
+    // page that changes it, and nothing else. The redirect in the admin
+    // portal read a flag the user can clear themselves, so the APIs worked
+    // with the temporary password regardless. This flag is in app_metadata,
+    // which only the server writes, and /api/account/password clears it.
+    if ((authData.user as any).app_metadata?.must_change_password === true) {
+      permissions = [];
     }
   }
 
@@ -422,6 +438,53 @@ export function mapContractStatusFromDb(status?: string | null): string {
     case 'closed':             return 'Closed';
     default:                   return 'Pending';
   }
+}
+
+/**
+ * One contracts row, in the shape both portals read.
+ *
+ * Used by readDbAsync and by the kongila-web contracts route, so the two can
+ * never disagree about field names. This is the full staff view: anything
+ * sent to a client or a talent goes through contractForClient or
+ * contractForTalent first.
+ */
+export function mapContractRow(c: any, names: { clientName?: string; talentName?: string } = {}): Contract {
+  return {
+    id: c.id,
+    offerId: c.offer_id || undefined,
+    clientContractBody: c.client_contract_body || '',
+    serviceType: c.service_type || undefined,
+    roleTitle: c.role_title || undefined,
+    placementFeeUsd: c.placement_fee_usd == null ? undefined : Number(c.placement_fee_usd),
+    placementFeeInvoicedAt: c.placement_fee_invoiced_at || undefined,
+    matchId: c.match_id || `match_${c.talent_id}`,
+    clientId: c.client_id,
+    clientName: names.clientName || '',
+    talentId: c.talent_id,
+    talentName: names.talentName || '',
+    role: c.service_type || 'Contractor',
+    salary: Number(c.rate_amount || 0),
+    startDate: c.start_date || '',
+    status: mapContractStatusFromDb(c.status),
+    signedAt: c.signed_at,
+    rateType: c.rate_type || 'Monthly',
+    rateAmount: Number(c.rate_amount || 0),
+    totalEarned: Number(c.total_earned || 0),
+    invoicedBalance: Number(c.invoiced_balance || 0),
+    nextPayout: Number(c.next_payout || 0),
+    nextPayoutDate: c.next_payout_date || '',
+    endDate: c.end_date || '',
+    engagementModel: c.engagement_model || null,
+    rating: Number(c.rating || 0),
+    qualityOfWork: Number(c.quality_of_work || 0),
+    communication: Number(c.communication || 0),
+    timeliness: Number(c.timeliness || 0),
+    terminationReason: c.termination_reason || undefined,
+    clientMonthlyFeeUsd: Number(c.client_monthly_fee_usd || 0),
+    performanceScore: Number(c.performance_score || 0),
+    referenceNumber: c.reference_number || undefined,
+    createdAt: c.created_at || undefined
+  } as Contract;
 }
 
 export interface TalentVettingSnapshot {
@@ -704,6 +767,43 @@ export function createInterview(data: Omit<Interview, 'id' | 'createdAt'>): Inte
 export function updateInterview(_id: string, _updates: Partial<Interview>): Interview | null { return null; }
 export function deleteInterview(_id: string): void {}
 
+/**
+ * Every row of a table, a page at a time.
+ *
+ * PostgREST returns at most 1,000 rows per request unless told otherwise, and
+ * the snapshot read each table with one plain select. Past a thousand
+ * messages, notifications or audit entries, the rest silently did not exist:
+ * no error, just missing rows on every screen that read the snapshot.
+ *
+ * Ordered by the primary key so pages do not overlap or skip while rows are
+ * being written. Returns the same { data, error } shape as a single select.
+ */
+async function selectAll(
+  supabase: any,
+  table: string,
+  columns: string = '*',
+  pageSize = 1000
+): Promise<{ data: any[] | null; error: any }> {
+  const rows: any[] = [];
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await supabase
+      .from(table)
+      .select(columns)
+      .order('id', { ascending: true })
+      .range(from, from + pageSize - 1);
+    if (error) return { data: rows.length ? rows : null, error };
+    rows.push(...(data || []));
+    if (!data || data.length < pageSize) break;
+    // A guard, not a limit anyone should reach: 200,000 rows of one table in
+    // a snapshot means the snapshot is the wrong tool.
+    if (from > 200_000) {
+      console.warn(`[DB] ${table}: stopped reading at ${rows.length} rows.`);
+      break;
+    }
+  }
+  return { data: rows, error: null };
+}
+
 // ─── MAIN: readDbAsync — Supabase ONLY, no local db merge ────────────────────
 export async function readDbAsync(): Promise<Schema> {
   const supabase = getSupabaseClient();
@@ -802,48 +902,48 @@ export async function readDbAsync(): Promise<Schema> {
       }
 
       const batch1 = await Promise.all([
-        supabase.from('users').select('*'),
-        supabase.from('organizations').select('*'),
-        supabase.from('client_profiles').select('*'),
-        supabase.from('talent_profiles').select('*'),
-        supabase.from('skills').select('*'),
-        supabase.from('talent_skills').select('*'),
-        supabase.from('documents').select('*'),
-        supabase.from('talent_requests').select('*'),
+        selectAll(supabase, 'users', '*'),
+        selectAll(supabase, 'organizations', '*'),
+        selectAll(supabase, 'client_profiles', '*'),
+        selectAll(supabase, 'talent_profiles', '*'),
+        selectAll(supabase, 'skills', '*'),
+        selectAll(supabase, 'talent_skills', '*'),
+        selectAll(supabase, 'documents', '*'),
+        selectAll(supabase, 'talent_requests', '*'),
       ]);
 
       const batch2 = await Promise.all([
-        supabase.from('matches').select('*'),
-        supabase.from('projects').select('*'),
-        supabase.from('tasks').select('*'),
-        supabase.from('contracts').select('*'),
-        supabase.from('assignments').select('*'),
-        supabase.from('invoices').select('*'),
-        supabase.from('payments').select('*'),
-        supabase.from('talent_payouts').select('*'),
+        selectAll(supabase, 'matches', '*'),
+        selectAll(supabase, 'projects', '*'),
+        selectAll(supabase, 'tasks', '*'),
+        selectAll(supabase, 'contracts', '*'),
+        selectAll(supabase, 'assignments', '*'),
+        selectAll(supabase, 'invoices', '*'),
+        selectAll(supabase, 'payments', '*'),
+        selectAll(supabase, 'talent_payouts', '*'),
       ]);
 
       const batch3 = await Promise.all([
-        supabase.from('messages').select('*'),
-        supabase.from('notifications').select('*'),
-        supabase.from('audit_logs').select('*'),
-        supabase.from('agent_logs').select('*'),
-        supabase.from('support_tickets').select('*'),
-        supabase.from('support_messages').select('*'),
-        supabase.from('interviews').select('*'),
-        supabase.from('request_activity_logs').select('*'),
-        supabase.from('conversations').select('*'),
+        selectAll(supabase, 'messages', '*'),
+        selectAll(supabase, 'notifications', '*'),
+        selectAll(supabase, 'audit_logs', '*'),
+        selectAll(supabase, 'agent_logs', '*'),
+        selectAll(supabase, 'support_tickets', '*'),
+        selectAll(supabase, 'support_messages', '*'),
+        selectAll(supabase, 'interviews', '*'),
+        selectAll(supabase, 'request_activity_logs', '*'),
+        selectAll(supabase, 'conversations', '*'),
       ]);
 
       const batch4 = await Promise.all([
-        supabase.from('assessments').select('*'),
-        supabase.from('assessment_categories').select('*'),
-        supabase.from('assessment_questions').select('*'),
-        supabase.from('assessment_assignments').select('*'),
-        supabase.from('skill_assessment_results').select('*'),
-        supabase.from('talent_skill_assessments').select('*'),
-        supabase.from('roles').select('id, name'),
-        supabase.from('user_roles').select('id, user_id, role_id')
+        selectAll(supabase, 'assessments', '*'),
+        selectAll(supabase, 'assessment_categories', '*'),
+        selectAll(supabase, 'assessment_questions', '*'),
+        selectAll(supabase, 'assessment_assignments', '*'),
+        selectAll(supabase, 'skill_assessment_results', '*'),
+        selectAll(supabase, 'talent_skill_assessments', '*'),
+        selectAll(supabase, 'roles', 'id, name'),
+        selectAll(supabase, 'user_roles', 'id, user_id, role_id')
       ]);
 
       [
@@ -1323,40 +1423,7 @@ export async function readDbAsync(): Promise<Schema> {
       const talent = talents.find(t => t.id === c.talent_id);
       const clientProfile = clientProfiles.find(cp => cp.userId === c.client_id);
       const org = organizations.find(o => o.id === clientProfile?.organizationId);
-      return {
-        id: c.id,
-        offerId: c.offer_id || undefined,
-        clientContractBody: c.client_contract_body || '',
-        serviceType: c.service_type || undefined,
-        roleTitle: c.role_title || undefined,
-        placementFeeUsd: c.placement_fee_usd == null ? undefined : Number(c.placement_fee_usd),
-        placementFeeInvoicedAt: c.placement_fee_invoiced_at || undefined,
-        matchId: c.match_id || `match_${c.talent_id}`,
-        clientId: c.client_id,
-        clientName: org?.name || '',
-        talentId: c.talent_id,
-        talentName: talent?.name || '',
-        role: c.service_type || 'Contractor',
-        salary: Number(c.rate_amount || 0),
-        startDate: c.start_date || '',
-        status: mapContractStatusFromDb(c.status),
-        signedAt: c.signed_at,
-        rateType: c.rate_type || 'Monthly',
-        rateAmount: Number(c.rate_amount || 0),
-        totalEarned: Number(c.total_earned || 0),
-        invoicedBalance: Number(c.invoiced_balance || 0),
-        nextPayout: Number(c.next_payout || 0),
-        nextPayoutDate: c.next_payout_date || '',
-        endDate: c.end_date || '',
-        engagementModel: c.engagement_model || null,
-        rating: Number(c.rating || 0),
-        qualityOfWork: Number(c.quality_of_work || 0),
-        communication: Number(c.communication || 0),
-        timeliness: Number(c.timeliness || 0),
-        terminationReason: c.termination_reason || undefined,
-        clientMonthlyFeeUsd: Number(c.client_monthly_fee_usd || 0),
-        performanceScore: Number(c.performance_score || 0)
-      };
+      return mapContractRow(c, { clientName: org?.name || '', talentName: talent?.name || '' });
     });
 
     // ── Map other entities ─────────────────────────────────────────────────────
@@ -1367,8 +1434,11 @@ export async function readDbAsync(): Promise<Schema> {
 
     const invoices: Invoice[] = (rInvoices.data || []).map((inv: any) => ({
       id: inv.id, clientId: inv.client_id, amount: Number(inv.amount || 0),
-      status: inv.status, dueDate: inv.due_date
-    }));
+      status: inv.status, dueDate: inv.due_date,
+      // Read by invoiceVisibleToClient: a void invoice that was issued stays
+      // on the client's side, one that never went out does not.
+      issuedAt: inv.issued_at || inv.sent_at || undefined
+    } as Invoice));
 
     const payments: Payment[] = (rPayments.data || []).map((p: any) => ({
       id: p.id, invoiceId: p.invoice_id, amount: Number(p.amount || 0),
@@ -2063,6 +2133,8 @@ export * from './billingTermsService';
 export * from './milestoneService';
 export * from './offerMilestoneService';
 export * from './contractDocumentService';
+export * from './contractUploadService';
+export * from './manualInvoiceService';
 export * from './feeRuleService';
 
 // -- Engagements --------------------------------------
@@ -2158,6 +2230,9 @@ export * from './vettingService';
 // -- Uploads ------------------------------------------
 // Signed upload URLs. The browser used to pick its own object path.
 export * from './uploadService';
+export { storedFileProblem } from './storagePaths';
+export { secretsMatch, bearerFrom } from './secrets';
+export { companyClientIds, clientCompanyOwns } from './clientAccess';
 
 // -- Directories --------------------------------------
 // The client and candidate reads the admin screens need, so they stop

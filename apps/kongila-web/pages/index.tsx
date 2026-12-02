@@ -1039,17 +1039,42 @@ export default function KongilaWeb({
     // fresh sign-in had to wait behind that traffic. The realtime channels
     // below already push what changes; this is the safety net for the rest,
     // and it runs rarely and only while the tab is actually being looked at.
+    // One full read at a time, and bursts folded into one.
+    //
+    // Every realtime event started its own full read at once, so a burst of
+    // messages or a bulk import meant a dozen overlapping reads of the whole
+    // database from every open tab. Events now ask for a sync; the request
+    // waits a moment for the burst to finish, never overlaps a read already
+    // running, and is skipped while the tab is hidden (coming back to the
+    // tab syncs anyway).
+    let syncing = false;
+    let syncAgain = false;
+    let syncTimer: any = null;
+    const runSync = async () => {
+      if (syncing) { syncAgain = true; return; }
+      syncing = true;
+      try { await syncFromDb(); } finally {
+        syncing = false;
+        if (syncAgain) { syncAgain = false; requestSync(); }
+      }
+    };
+    const requestSync = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (syncTimer !== null) return;
+      syncTimer = setTimeout(() => { syncTimer = null; void runSync(); }, 1500);
+    };
+
     const POLL_MS = 30000;
     let interval: any = null;
     const startPolling = () => {
-      if (interval === null) interval = setInterval(syncFromDb, POLL_MS);
+      if (interval === null) interval = setInterval(() => { void runSync(); }, POLL_MS);
     };
     const stopPolling = () => {
       if (interval !== null) { clearInterval(interval); interval = null; }
     };
     const onVisibilityChange = () => {
       if (document.hidden) { stopPolling(); return; }
-      syncFromDb();
+      void runSync();
       startPolling();
     };
     if (typeof document !== 'undefined') {
@@ -1060,37 +1085,30 @@ export default function KongilaWeb({
     // Realtime subscription to talent_requests
     const requestChannel = supabase
       .channel('public:talent_requests')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'talent_requests' }, payload => {
-        syncFromDb();
-      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'talent_requests' }, () => requestSync())
       .subscribe();
 
     // Realtime subscription to invoices
     const invoicesChannel = supabase
       .channel('public:invoices')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'invoices' }, payload => {
-        syncFromDb();
-      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'invoices' }, () => requestSync())
       .subscribe();
 
     // Realtime subscription to conversations
     const convosChannel = supabase
       .channel('public:conversations')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, payload => {
-        syncFromDb();
-      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, () => requestSync())
       .subscribe();
 
     // Realtime subscription to messages
     const msgsChannel = supabase
       .channel('public:messages')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, payload => {
-        syncFromDb();
-      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, () => requestSync())
       .subscribe();
 
     return () => {
       stopPolling();
+      if (syncTimer !== null) clearTimeout(syncTimer);
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }

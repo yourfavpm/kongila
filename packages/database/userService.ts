@@ -19,6 +19,7 @@ import {
   ROLE_LABELS,
   resolveRole,
   canManageUsers,
+  isAdminRole,
   storableRole,
   type AdminRole
 } from '@kongila/auth';
@@ -295,7 +296,11 @@ async function createOperatorWithPassword(
       full_name: input.name || '',
       role: input.role,
       must_change_password: true
-    }
+    },
+    // The copy the server trusts. user_metadata is writable by the user, so
+    // the flag there only drives the redirect; this one is what
+    // getRequestUser enforces, and only the server can clear it.
+    app_metadata: { must_change_password: true }
   });
 
   if (createError) {
@@ -389,6 +394,13 @@ export async function changeOperatorRole(
 
   if (targetError) return fail(500, `The operator could not be loaded: ${targetError.message}`);
   if (!target) return fail(404, 'That user does not exist.');
+  // Operators only. This turned any account into an operator, so a client or
+  // candidate login could be made super admin with one click, and a mistyped
+  // id did exactly that.
+  if (!isAdminRole(target.role)) {
+    return fail(409, 'That is a client or candidate account. Operator tools do not change it; '
+      + 'they reset their own password from the sign-in page.');
+  }
   const previousRole = ROLE_LABELS[resolveRole(target.role) as AdminRole] || target.role;
   if (resolveRole(target.role) === role) {
     return { ok: true, status: 200, data: { id: input.userId, role }, warnings: [] };
@@ -551,6 +563,12 @@ export async function setOperatorPassword(
 
   if (targetError) return fail(500, `The operator could not be loaded: ${targetError.message}`);
   if (!target) return fail(404, 'That user does not exist.');
+  // A super admin setting a client's or candidate's password would be able
+  // to sign in as them. They use the reset on the sign-in page instead.
+  if (!isAdminRole(target.role)) {
+    return fail(409, 'That is a client or candidate account. Operator tools do not change it; '
+      + 'they reset their own password from the sign-in page.');
+  }
 
   const generated = !input.password;
   const password = input.password || generateTemporaryPassword();
@@ -563,7 +581,8 @@ export async function setOperatorPassword(
       full_name: target.name || '',
       role: storableRole(target.role),
       must_change_password: true
-    }
+    },
+    app_metadata: { must_change_password: true }
   });
 
   if (error) return fail(500, `The password could not be set: ${error.message}`);
@@ -607,6 +626,12 @@ export async function resendOperatorInvite(
 
   if (targetError) return fail(500, `The operator could not be loaded: ${targetError.message}`);
   if (!target?.email) return fail(404, 'That user does not exist, or has no email address.');
+  // A sign-in link for a client or candidate, sent by an operator, is a way
+  // into their account.
+  if (!isAdminRole(target.role)) {
+    return fail(409, 'That is a client or candidate account. Operator tools do not change it; '
+      + 'they reset their own password from the sign-in page.');
+  }
 
   const adminBaseUrl = adminAppUrl();
   if (!adminBaseUrl) return fail(503, 'Admin activation URL is not configured. Set NEXT_PUBLIC_ADMIN_URL on the admin deployment and try again.');

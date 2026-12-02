@@ -32,6 +32,7 @@ import {
 } from '@kongila/matching-engine';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
 import TalentMessagesPanel from './TalentMessagesPanel';
+import ContractSigningPanel from './ContractSigningPanel';
 import TalentNotificationsPanel from './TalentNotificationsPanel';
 import EngagementWorkspace from './EngagementWorkspace';
 import TalentSettingsPanel from './TalentSettingsPanel';
@@ -2495,8 +2496,13 @@ const DocumentsSection = ({ profile, onUpdateProfile }: { profile: any; onUpdate
 
 // ─── Section 4: Contracts (KT-CONTRACTS) ─────────────────────────────────────────
 const CONTRACT_STATUS = (c: any) => String(c?.status || '').toLowerCase().replace(/\s+/g, '_');
-const ACTIVE_STATUSES = ['active'];
-const PENDING_STATUSES = ['pending', 'pending_signatures', 'client_signed', 'talent_signed'];
+// Signed but not yet started counts as current: both parties have agreed,
+// and since contracts wait at fully_signed until operations starts the
+// engagement, leaving it out made a signed contract vanish from this page.
+const ACTIVE_STATUSES = ['active', 'signed', 'fully_signed'];
+// 'pending' is a contract operations has not sent yet. The server no longer
+// returns those; it is left out here too.
+const PENDING_STATUSES = ['pending_signatures', 'client_signed', 'talent_signed'];
 const PAST_STATUSES = ['completed', 'ended', 'terminated', 'closed'];
 
 const ContractSection = ({ profile }: { profile: any }) => {
@@ -2991,38 +2997,15 @@ const ContractSection = ({ profile }: { profile: any }) => {
                   No contracts pending your signature.
                 </Card>
               ) : pendingContracts.map(c => (
-                <Card key={c.id} style={{ padding: '24px', borderLeft: '4px solid #F59E0B' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
-                    <div>
-                      <div style={{ fontSize: '12px', fontWeight: 700, color: '#D97706', background: '#FEF3C7', display: 'inline-block', padding: '4px 8px', borderRadius: '4px', marginBottom: '8px' }}>
-                        Awaiting Your Signature
-                      </div>
-                      <div style={{ fontSize: '18px', fontWeight: 800, color: '#1A2340', marginBottom: '4px' }}>
-                        {c.role_title}
-                      </div>
-                      <div style={{ fontSize: '14px', color: '#6B7A99', display: 'flex', gap: '16px' }}>
-                        <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                          <span style={{ display: 'inline-block', padding: '2px 6px', background: '#F1F5F9', borderRadius: '4px', fontSize: '11px', fontWeight: 700, color: '#475569' }}>CLIENT HIDDEN</span>
-                          Details revealed on activation
-                        </span>
-                        <span>💰 ${c.monthly_rate_usd?.toLocaleString()} / mo</span>
-                      </div>
-                    </div>
-                    <div>
-                      {activeContracts.length > 0 ? (
-                        <div style={{ color: '#991B1B', fontSize: '13px', fontWeight: 600, maxWidth: '250px', textAlign: 'right', background: '#FEE2E2', padding: '8px 12px', borderRadius: '6px' }}>
-                          You have an active contract. Contact your Talent Manager to manage multiple engagements.
-                        </div>
-                      ) : (
-                        <button onClick={() => setSigningContractId(c.id)} style={{
-                          padding: '10px 16px', background: '#0047CC', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 700, cursor: 'pointer'
-                        }}>
-                          Review & Sign
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </Card>
+                /* The contract is a document to download, sign and send
+                   back, not a page to click through. The panel below is the
+                   same one the client sees, because the job is the same. */
+                <ContractSigningPanel
+                  key={c.id}
+                  contractId={String(c.id)}
+                  roleTitle={c.role_title}
+                  onReturned={() => { /* the list refreshes on its own poll */ }}
+                />
               ))}
             </div>
           )}

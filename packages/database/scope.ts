@@ -93,6 +93,96 @@ const TALENT_PRIVATE_FIELDS = [
   'cvSize'
 ];
 
+// ── Contracts, as each side of the deal may see them ─────────────────────────
+//
+// A contract row carries both sides of the money: what the client pays
+// Kongila and what Kongila pays the talent. The gap is the margin. Contracts
+// went to both portals whole, so a client could read the talent's pay and a
+// talent could read the client's fee, the placement fee and the client's
+// agreement. Allow-lists rather than deny-lists, so a column added to the
+// mapping later stays private until someone decides who should see it.
+
+const CONTRACT_SHARED_FIELDS = [
+  'id', 'offerId', 'matchId', 'requestId', 'reference_number', 'referenceNumber',
+  'clientId', 'clientName', 'talentId', 'talentName',
+  'serviceType', 'roleTitle', 'role', 'engagementModel', 'rateType',
+  'startDate', 'endDate', 'status', 'signedAt', 'createdAt',
+  'rating', 'qualityOfWork', 'communication', 'timeliness',
+  'performanceScore', 'terminationReason'
+];
+
+// What the client is charged, and the client's own agreement.
+const CONTRACT_CLIENT_FIELDS = [
+  'clientMonthlyFeeUsd', 'clientContractBody',
+  'placementFeeUsd', 'placementFeeInvoicedAt', 'invoicedBalance'
+];
+
+// What the talent is paid.
+const CONTRACT_TALENT_FIELDS = [
+  'salary', 'rateAmount', 'totalEarned', 'nextPayout', 'nextPayoutDate'
+];
+
+function pick(source: any, fields: string[]) {
+  const out: any = {};
+  for (const f of fields) if (source[f] !== undefined) out[f] = source[f];
+  return out;
+}
+
+export function contractForClient(c: any) {
+  if (!c) return c;
+  return pick(c, [...CONTRACT_SHARED_FIELDS, ...CONTRACT_CLIENT_FIELDS]);
+}
+
+/**
+ * Whether a candidate should see a contract at all.
+ *
+ * A contract is 'pending' (shown as 'Pending') from the moment operations
+ * opens it until its first document is sent, and 'draft' on the older flow.
+ * The candidate's contracts list showed those beside the ones actually
+ * waiting for their signature, with nothing to open.
+ */
+export function contractVisibleToTalent(c: any): boolean {
+  const status = String(c?.status || '').toLowerCase().replace(/\s+/g, '_');
+  return status !== 'pending' && status !== 'draft' && status !== '';
+}
+
+export function contractForTalent(c: any) {
+  if (!c) return c;
+  return pick(c, [...CONTRACT_SHARED_FIELDS, ...CONTRACT_TALENT_FIELDS]);
+}
+
+// ── Invoices, as the client may see them ───────────────────────────────────
+//
+// A draft is operations' working copy. "Save and preview" writes one, so a
+// client used to see an invoice the moment finance started typing it, with
+// whatever figures were half entered. A draft voided before it went out was
+// never the client's either. Anything that was issued stays visible, paid or
+// void, because the client has a copy of it in their inbox.
+
+export function invoiceVisibleToClient(i: any): boolean {
+  if (!i) return false;
+  const status = String(i.status || '').toLowerCase();
+  if (status === 'draft') return false;
+  if (status === 'void') {
+    return Boolean(i.issuedAt || i.issued_at || i.sentAt || i.sent_at);
+  }
+  return true;
+}
+
+// What Kongila keeps on the invoice is Kongila's: the margin is the gap
+// between the client's charge and the talent's pay.
+const INVOICE_INTERNAL_FIELDS = [
+  'platformMarginUsd', 'platform_margin_usd', 'createdBy', 'created_by',
+  'origin', 'remindedAt', 'reminded_at', 'reminderCount', 'reminder_count'
+];
+
+export function invoiceForClient(i: any) {
+  if (!i) return i;
+  const copy = { ...i };
+  for (const f of INVOICE_INTERNAL_FIELDS) delete copy[f];
+  return copy;
+}
+
 function redactTalentForClient(t: any) {
   if (!t) return t;
   const copy = { ...t };
@@ -420,7 +510,7 @@ function scopeForTalent(db: any, actor: RequestActor) {
 
     matches: ownMatches,
     interviews: ownInterviews,
-    contracts: ownContracts,
+    contracts: ownContracts.filter(contractVisibleToTalent).map(contractForTalent),
     clientRequests: relatedRequests,
     organizations: arr(db.organizations).filter((o: any) => relatedOrgIds.has(String(o.id))),
 
@@ -504,7 +594,9 @@ function scopeForClient(db: any, actor: RequestActor) {
   const ownContracts = arr(db.contracts).filter((c: any) => orgUserIds.has(String(c.clientId)));
   for (const c of ownContracts) if (c.talentId) matchedTalentIds.add(String(c.talentId));
 
-  const ownInvoices = arr(db.invoices).filter((inv: any) => orgUserIds.has(String(inv.clientId)));
+  const ownInvoices = arr(db.invoices)
+    .filter((inv: any) => orgUserIds.has(String(inv.clientId)) && invoiceVisibleToClient(inv))
+    .map(invoiceForClient);
   const ownInvoiceIds = idsOf(ownInvoices);
 
   const ownConversations = arr(db.conversations).filter((c: any) =>
@@ -529,7 +621,7 @@ function scopeForClient(db: any, actor: RequestActor) {
     clientRequests: ownRequests,
     matches: ownMatches,
     interviews: arr(db.interviews).filter((iv: any) => ownRequestIds.has(String(iv.requestId))),
-    contracts: ownContracts,
+    contracts: ownContracts.map(contractForClient),
 
     organizations: orgId ? arr(db.organizations).filter((o: any) => String(o.id) === String(orgId)) : EMPTY,
     clientProfiles: orgProfiles,

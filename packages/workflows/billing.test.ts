@@ -157,8 +157,10 @@ test('a placement is billed once and never again', () => {
   });
   const first = draftsForContract(placement, fees, asOf);
   assert.equal(first.drafts.length, 1);
-  assert.equal(first.drafts[0].total, 10800);
-  assert.deepEqual(first.drafts[0].lines.map(line => line.amount), [9000, 1800]);
+  // The placement fee is the whole charge. No client service fee is added
+  // on top of it: it already is Kongila's fee (billing.ts, placement_fee).
+  assert.equal(first.drafts[0].total, 9000);
+  assert.deepEqual(first.drafts[0].lines.map(line => line.amount), [9000]);
   assert.equal(first.drafts[0].period, null);
 
   const second = draftsForContract({ ...placement, billedThrough: '2026-09' }, fees, asOf);
@@ -171,7 +173,7 @@ test('a placement pays the candidate nothing through Kongila', () => {
     contract({ serviceType: 'placement', placementFeeUsd: 9000 }), fees, asOf
   );
   assert.equal(drafts[0].talentPayout, null);
-  assert.equal(drafts[0].platformMargin, 10800);
+  assert.equal(drafts[0].platformMargin, 9000);
 });
 
 test('a project is billed its agreed fee, not a monthly rate', () => {
@@ -436,9 +438,9 @@ test('a placement fee is a percentage of the annual salary', () => {
   );
 
   assert.equal(drafts.length, 1);
-  // 15% of 60,000 is 9,000, plus the 20% placement client fee.
+  // 15% of 60,000 is 9,000, and that is the whole fee.
   assert.equal(drafts[0].lines[0].amount, 9000);
-  assert.equal(drafts[0].total, money(9000 * 1.2));
+  assert.equal(drafts[0].total, 9000);
   assert.match(drafts[0].lines[0].description, /15% of 60,000 annual salary/);
 });
 
@@ -508,7 +510,9 @@ test('a managed team bills per seat and still pays one person once', () => {
 
   const draft = drafts[0];
   assert.equal(draft.lines[0].quantity, 5);
-  assert.equal(draft.total, money(draft.lines[0].unitAmount * 5));
+  // Five seats, then the client service fee as its own line.
+  assert.equal(draft.lines[0].amount, money(draft.lines[0].unitAmount * 5));
+  assert.equal(draft.total, money(draft.lines[0].amount * 1.25));
   // One contract, one person, one payout.
   assert.equal(draft.talentGross, 1000);
 });
@@ -606,7 +610,8 @@ test('a managed team becomes one invoice with a line per seat', () => {
   const invoices = groupDraftsIntoInvoices(plan.drafts, { issuedAt: '2026-01-31' });
 
   assert.equal(invoices.length, 1);
-  assert.equal(invoices[0].lines.length, 3);
+  // A seat line and a client service fee line for each member.
+  assert.equal(invoices[0].lines.length, 6);
   assert.equal(invoices[0].drafts.length, 3);
   assert.equal(invoices[0].total, money(plan.drafts.reduce((sum, d) => sum + d.total, 0)));
 });

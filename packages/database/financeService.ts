@@ -18,6 +18,8 @@
 
 import { getSupabaseClient } from './index';
 import type { RequestActor as Actor } from './scope';
+import { invoiceVisibleToClient, invoiceForClient } from './scope';
+import { companyClientIds, clientCompanyOwns } from './clientAccess';
 import { recordAudit } from './audit';
 import { FALLBACK_RATES, normaliseCurrency, resolveRate, recordMoney } from '@kongila/utils';
 import { notifyAdmins, notifyUsers, notifyFinance, talentPortalUrl, clientPortalUrl, adminPortalUrl } from './notify';
@@ -138,8 +140,8 @@ export async function setFee(
 ): Promise<FinanceResult> {
   if (!actor) return fail(401, 'Not authenticated.');
   if (actor.kind !== 'admin') return fail(403, 'Only operations can change a fee.');
-  if (actor.role !== 'super_admin' && actor.role !== 'finance') {
-    return fail(403, 'Only a super admin or finance can change a fee.');
+  if (!holdsFinance(actor)) {
+    return fail(403, 'Your role cannot change a fee.');
   }
 
   const line = serviceLineOf(input.serviceLine);
@@ -461,8 +463,8 @@ export async function generateInvoiceDrafts(
 ): Promise<FinanceResult> {
   if (!actor) return fail(401, 'Not authenticated.');
   if (actor.kind !== 'admin') return fail(403, 'Only operations can run billing.');
-  if (actor.role !== 'super_admin' && actor.role !== 'finance') {
-    return fail(403, 'Only a super admin or finance can generate invoices.');
+  if (!holdsFinance(actor)) {
+    return fail(403, 'Your role cannot generate invoices.');
   }
 
   const preview = await previewInvoices(actor, asOf);
@@ -809,6 +811,20 @@ export async function alertUpcomingInvoices(
   }
 }
 
+/**
+ * Money-moving actions: settling and voiding invoices, approving and paying
+ * payouts, changing fees, running billing.
+ *
+ * These checked the role name ('super_admin' or 'finance'), so the
+ * permissions the super admin edits in Roles had no effect on them: taking
+ * finance.manage away from the finance role changed nothing, and granting it
+ * to another role did not let them in. They now check the permission, which
+ * both of those roles hold by default.
+ */
+function holdsFinance(actor: Actor): boolean {
+  return Array.isArray(actor?.permissions) && actor.permissions.includes('finance.manage');
+}
+
 // ─── Reading ─────────────────────────────────────────────────────────────────
 
 /** Invoices this actor may see, with their lines. */
@@ -818,13 +834,16 @@ export async function listInvoices(actor: Actor): Promise<FinanceResult> {
   const supabase = getSupabaseClient();
   let query = supabase.from('invoices').select('*').order('created_at', { ascending: false });
 
-  if (actor.kind === 'client') query = query.eq('client_id', actor.userId);
+  if (actor.kind === 'client') query = query.in('client_id', await companyClientIds(actor));
   else if (actor.kind === 'talent') return fail(403, 'Invoices are between Kongila and the client.');
 
-  const { data, error } = await query;
+  const { data: rows, error } = await query;
   if (error) return fail(500, error.message);
 
-  const ids = (data || []).map((i: any) => i.id);
+  // Clients see invoices that were issued to them, never operations' drafts.
+  const data = actor.kind === 'client' ? (rows || []).filter(invoiceVisibleToClient) : (rows || []);
+
+  const ids = data.map((i: any) => i.id);
   const { data: lines } = ids.length
     ? await supabase.from('invoice_line_items').select('*').in('invoice_id', ids)
     : { data: [] as any[] };
@@ -833,7 +852,7 @@ export async function listInvoices(actor: Actor): Promise<FinanceResult> {
     ok: true,
     status: 200,
     data: {
-      invoices: (data || []).map((i: any) => ({
+      invoices: data.map((i: any) => ({
         id: i.id,
         invoiceNumber: i.invoice_number,
         clientId: i.client_id,
@@ -856,8 +875,9 @@ export async function listInvoices(actor: Actor): Promise<FinanceResult> {
         dueDate: i.due_date,
         isDisputed: i.is_disputed || false,
         disputeReason: i.dispute_reason,
+        issuedAt: i.issued_at || i.sent_at || null,
         createdAt: i.created_at
-      })),
+      })).map((i: any) => (actor.kind === 'client' ? invoiceForClient(i) : i)),
       lineItems: (lines || []).map((l: any) => ({
         id: l.id,
         invoiceId: l.invoice_id,
@@ -949,8 +969,8 @@ export async function approvePayouts(
 ): Promise<FinanceResult> {
   if (!actor) return fail(401, 'Not authenticated.');
   if (actor.kind !== 'admin') return fail(403, 'Only operations can approve a payout.');
-  if (actor.role !== 'super_admin' && actor.role !== 'finance') {
-    return fail(403, 'Only a super admin or finance can approve a payout.');
+  if (!holdsFinance(actor)) {
+    return fail(403, 'Your role cannot approve a payout.');
   }
 
   const ids = (input.payoutIds || []).filter(Boolean);
@@ -1036,8 +1056,8 @@ export async function settlePayout(
 ): Promise<FinanceResult> {
   if (!actor) return fail(401, 'Not authenticated.');
   if (actor.kind !== 'admin') return fail(403, 'Only operations can settle a payout.');
-  if (actor.role !== 'super_admin' && actor.role !== 'finance') {
-    return fail(403, 'Only a super admin or finance can settle a payout.');
+  if (!holdsFinance(actor)) {
+    return fail(403, 'Your role cannot settle a payout.');
   }
   if (input.outcome !== 'paid' && input.outcome !== 'failed') {
     return fail(400, 'The outcome is either paid or failed.');
@@ -1153,13 +1173,20 @@ export async function recordPaymentIntent(
 
   if (!invoice) return fail(404, 'That invoice does not exist.');
 
-  if (actor.kind === 'client' && String(invoice.client_id) !== String(actor.userId)) {
+  if (actor.kind === 'client' && !(await clientCompanyOwns(actor, invoice.client_id))) {
     return fail(403, 'That invoice is not yours.');
   }
   if (actor.kind === 'talent') return fail(403, 'Invoices are between Kongila and the client.');
+  // A draft does not exist as far as the client is concerned.
+  if (actor.kind === 'client' && !invoiceVisibleToClient(invoice)) {
+    return fail(404, 'That invoice does not exist.');
+  }
 
   if (String(invoice.status).toLowerCase() === 'paid') {
     return { ok: true, status: 200, data: { message: 'This invoice is already settled.' } };
+  }
+  if (String(invoice.status).toLowerCase() === 'void') {
+    return fail(409, 'That invoice has been cancelled. There is nothing to pay.');
   }
 
   const method = String(input.method || 'bank_transfer').toLowerCase();
@@ -1172,14 +1199,9 @@ export async function recordPaymentIntent(
     : 'Thank you. Your invoice stays open until the transfer reaches us, and finance '
       + 'will mark it paid once it has cleared.';
 
-  const { error } = await supabase
-    .from('invoices')
-    .update({
-      status: String(invoice.status).toLowerCase() === 'draft' ? invoice.status : 'sent'
-    })
-    .eq('id', input.invoiceId);
-
-  if (error) console.warn('[finance] could not touch invoice on intent:', error.message);
+  // The status is left alone. This used to write 'sent' back on every
+  // intent, which pulled an overdue invoice out of the overdue list (and out
+  // of the reminders) and would have brought a void one back to life.
 
   const notified = await notifyAdmins('request_received', {
     roleTitle: `Payment expected: ${invoice.invoice_number || invoice.id}`,
@@ -1207,8 +1229,8 @@ export async function markInvoicePaid(
 ): Promise<FinanceResult> {
   if (!actor) return fail(401, 'Not authenticated.');
   if (actor.kind !== 'admin') return fail(403, 'Only operations can settle an invoice.');
-  if (actor.role !== 'super_admin' && actor.role !== 'finance') {
-    return fail(403, 'Only a super admin or finance can mark an invoice paid.');
+  if (!holdsFinance(actor)) {
+    return fail(403, 'Your role cannot mark an invoice paid.');
   }
 
   const supabase = getSupabaseClient();
@@ -1277,8 +1299,8 @@ export async function voidInvoice(
 ): Promise<FinanceResult> {
   if (!actor) return fail(401, 'Not authenticated.');
   if (actor.kind !== 'admin') return fail(403, 'Only operations can void an invoice.');
-  if (actor.role !== 'super_admin' && actor.role !== 'finance') {
-    return fail(403, 'Only a super admin or finance can void an invoice.');
+  if (!holdsFinance(actor)) {
+    return fail(403, 'Your role cannot void an invoice.');
   }
 
   const supabase = getSupabaseClient();
@@ -1332,10 +1354,13 @@ export async function disputeInvoice(
     .maybeSingle();
 
   if (!invoice) return fail(404, 'That invoice does not exist.');
-  if (actor.kind === 'client' && String(invoice.client_id) !== String(actor.userId)) {
+  if (actor.kind === 'client' && !(await clientCompanyOwns(actor, invoice.client_id))) {
     return fail(403, 'That invoice is not yours.');
   }
   if (actor.kind === 'talent') return fail(403, 'Invoices are between Kongila and the client.');
+  if (actor.kind === 'client' && !invoiceVisibleToClient(invoice)) {
+    return fail(404, 'That invoice does not exist.');
+  }
   if (String(invoice.status).toLowerCase() === 'paid') {
     return fail(409, 'That invoice is already paid. Raise a support ticket instead.');
   }

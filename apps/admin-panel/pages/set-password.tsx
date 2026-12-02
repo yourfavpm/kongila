@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/router';
 import { supabase } from '../lib/supabaseClient';
+import { apiFetch } from '../lib/apiFetch';
 
 export default function SetPasswordPage() {
   const router = useRouter();
@@ -116,12 +117,32 @@ export default function SetPasswordPage() {
     // Clearing must_change_password is part of saving the new one. If it
     // were a second call it could fail on its own and send them back here
     // for ever with a password they have already changed.
-    const { error: updateError } = await supabase.auth.updateUser({
-      password,
-      data: { must_change_password: false }
-    });
-    if (updateError) {
-      setError(`Your password was not saved: ${updateError.message}`);
+    //
+    // A forced change goes through the server, which is the only thing that
+    // can clear the flag the APIs enforce. An invitation being accepted sets
+    // its first password in the browser as before; there is no flag to clear.
+    let updateMessage: string | null = null;
+    if (forcedChange) {
+      const response = await apiFetch('/api/account/password', {
+        method: 'POST',
+        body: JSON.stringify({ password })
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        updateMessage = body?.error || 'Your password was not saved.';
+      } else {
+        // Pick up the cleared flag so the redirect in _app stops firing.
+        await supabase.auth.refreshSession();
+      }
+    } else {
+      const { error: updateError } = await supabase.auth.updateUser({
+        password,
+        data: { must_change_password: false }
+      });
+      if (updateError) updateMessage = `Your password was not saved: ${updateError.message}`;
+    }
+    if (updateMessage) {
+      setError(updateMessage);
       setBusy(false);
       return;
     }

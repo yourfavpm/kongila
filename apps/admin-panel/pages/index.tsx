@@ -8,7 +8,7 @@ import { GlassCard, Badge, NeonButton, AgentBadge, Chip, KongilaLoader, confirmI
 import UnassignedTalentPrompt from '../components/UnassignedTalentPrompt';
 import ContractsManager from '../components/ContractsManager';
 import EngagementsManager from '../components/EngagementsManager';
-import TemplatesManager from '../components/TemplatesManager';
+import ContractPreparation from '../components/ContractPreparation';
 import ComplianceManager from '../components/ComplianceManager';
 import FinanceManager from '../components/FinanceManager';
 import AdminLogin from '../components/AdminLogin';
@@ -245,7 +245,6 @@ const KONGILA_NAV = [
   { key: 'offers', label: 'Offer Queue' },
   { key: 'contracts', label: 'Contracts' },
   { key: 'engagements', label: 'Active Work' },
-  { key: 'templates', label: 'Contract Templates' },
   { key: 'compliance', label: 'Compliance Docs' },
   { key: 'assessments', label: 'Skill Assessments' },
   { key: 'finance', label: 'Financial System' },
@@ -274,6 +273,8 @@ export default function AdminPanel() {
   // What this operator may do, as the server resolved it for this request.
   // Everything that shows, hides or refuses reads this, not the role name.
   const [currentPermissions, setCurrentPermissions] = useState<string[]>([]);
+  /** The accepted offer whose contract is being prepared, if any. */
+  const [preparingOffer, setPreparingOffer] = useState<any | null>(null);
   const can = (permission: string) => currentPermissions.includes(permission);
   const canSeeTab = (tab: string) => currentPermissions.includes(`view:${tab}`);
   const [currentAdminId, setCurrentAdminId] = useState<string>('');
@@ -757,10 +758,35 @@ export default function AdminPanel() {
     // The realtime subscriptions below already push the tables that change
     // often, so the poll is a safety net for the rest. A safety net runs
     // rarely, and not at all behind a tab nobody is looking at.
+    // One full read at a time, and bursts folded into one.
+    //
+    // Every realtime event started its own full read at once, so a burst of
+    // messages or a bulk import meant a dozen overlapping reads of the whole
+    // database from every open tab. Events now ask for a sync; the request
+    // waits a moment for the burst to finish, never overlaps a read already
+    // running, and is skipped while the tab is hidden (coming back to the
+    // tab syncs anyway).
+    let syncing = false;
+    let syncAgain = false;
+    let syncTimer: any = null;
+    const runSync = async () => {
+      if (syncing) { syncAgain = true; return; }
+      syncing = true;
+      try { await syncFromDb(); } finally {
+        syncing = false;
+        if (syncAgain) { syncAgain = false; requestSync(); }
+      }
+    };
+    const requestSync = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (syncTimer !== null) return;
+      syncTimer = setTimeout(() => { syncTimer = null; void runSync(); }, 1500);
+    };
+
     const POLL_MS = 30000;
     let interval: any = null;
     const startPolling = () => {
-      if (interval === null) interval = setInterval(() => syncFromDb(), POLL_MS);
+      if (interval === null) interval = setInterval(() => { void runSync(); }, POLL_MS);
     };
     const stopPolling = () => {
       if (interval !== null) { clearInterval(interval); interval = null; }
@@ -768,20 +794,21 @@ export default function AdminPanel() {
     const onVisibilityChange = () => {
       if (document.hidden) { stopPolling(); return; }
       // Back on the tab: show them current data at once, then resume.
-      syncFromDb();
+      void runSync();
       startPolling();
     };
     if (!document.hidden) startPolling();
     document.addEventListener('visibilitychange', onVisibilityChange);
     const reqChannel = supabase.channel('admin_talent_requests')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'talent_requests' }, () => syncFromDb())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'talent_requests' }, () => requestSync())
       .subscribe();
     const orgChannel = supabase.channel('admin_organizations')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'organizations' }, () => syncFromDb())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'organizations' }, () => requestSync())
       .subscribe();
 
     return () => {
       stopPolling();
+      if (syncTimer !== null) clearTimeout(syncTimer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       supabase.removeChannel(reqChannel);
       supabase.removeChannel(orgChannel);
@@ -2818,7 +2845,10 @@ export default function AdminPanel() {
           <div className="page-header">
             <div>
               <h1 className="page-title">Offer Queue</h1>
-              <p className="page-subtitle">Offers submitted by clients, awaiting Kongila approval before they reach a candidate.</p>
+              <p className="page-subtitle">
+                Offers from clients, through Kongila's approval to the candidate, and on to the
+                contract. An accepted offer is where its contract is prepared.
+              </p>
             </div>
             <button onClick={loadOffers} className="btn-secondary">
               {offersLoading ? 'Refreshing...' : 'Refresh'}
@@ -2884,7 +2914,34 @@ export default function AdminPanel() {
                     {offer.status === 'sent_to_talent' && (
                       <span style={{ fontSize: '12px', color: '#64748B' }}>Waiting on the candidate.</span>
                     )}
+
+                    {/* The candidate has said yes, so the contract is the next
+                        thing that happens. It is prepared here, against the
+                        offer, rather than on a separate screen an operator has
+                        to go and find. */}
+                    {['accepted', 'contract_active'].includes(String(offer.status)) && (
+                      <button
+                        onClick={() => setPreparingOffer(
+                          preparingOffer?.id === offer.id ? null : offer)}
+                        className={preparingOffer?.id === offer.id ? 'btn-secondary' : 'btn-primary'}
+                      >
+                        {preparingOffer?.id === offer.id ? 'Close the contract' : 'Prepare the contract'}
+                      </button>
+                    )}
                   </div>
+
+                  {preparingOffer?.id === offer.id && (
+                    <div style={{
+                      marginTop: 16, paddingTop: 16, borderTop: '1px solid rgba(15,23,42,0.08)'
+                    }}>
+                      <ContractPreparation
+                        offerId={String(offer.id)}
+                        roleTitle={offer.role_title}
+                        onClose={() => setPreparingOffer(null)}
+                        onExecuted={() => { void loadOffers(); }}
+                      />
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -4903,12 +4960,11 @@ export default function AdminPanel() {
       );
 
       // ── CONTRACT TEMPLATES ─────────────────────────────────────────────────
-      // Lifted out of Contracts. The wording a contract is made of is not the
-      // same job as the queue of contracts already made from it, and hiding
-      // it behind that queue is why nobody could find it.
-      case 'templates': return (
-        <TemplatesManager permissions={currentPermissions} />
-      );
+      // Withdrawn, not deleted. Contracts are uploaded now: the wording is
+      // settled between people in a document, so a template manager sits
+      // between an operator and the thing they are trying to do. The module
+      // and its tables are untouched, so putting the sidebar entry and this
+      // case back is all it takes to return to generated contracts.
 
       // ── FINANCE MANAGER ────────────────────────────────────────────────────
       case 'payroll': return renderPayrollTab();

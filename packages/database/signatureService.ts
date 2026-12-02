@@ -64,20 +64,10 @@ export function hashDocument(text: string): string {
   return `sha256:${createHash('sha256').update(normalised, 'utf8').digest('hex')}`;
 }
 
-/** The caller's real IP, as far as the proxy chain can be trusted. */
-export function clientIpFrom(req: any): string | null {
-  const forwarded = req?.headers?.['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.length > 0) {
-    // First entry is the original client; the rest are proxies.
-    return forwarded.split(',')[0].trim();
-  }
-  if (Array.isArray(forwarded) && forwarded.length > 0) return String(forwarded[0]).trim();
-
-  const real = req?.headers?.['x-real-ip'];
-  if (typeof real === 'string' && real) return real;
-
-  return req?.socket?.remoteAddress || null;
-}
+// The caller's IP. It used to take the first X-Forwarded-For entry, which is
+// whatever the signer's own browser chose to send, and record it as evidence.
+// See clientIp.ts for what is believed now and why.
+export { clientIpFrom } from './clientIp';
 
 export type SignerRole = 'talent' | 'client' | 'kongila';
 
@@ -278,27 +268,18 @@ export async function signContract(
   const bothParties = roles.has('talent') && roles.has('client');
 
   /**
-   * Both signed, and the engagement has begun: the contract is active.
+   * Both signed: the contract is fully_signed, whatever the start date.
    *
-   * It used to stop at 'fully_signed' and stay there. Nothing ever moved a
-   * contract to 'active', so a placement both sides had signed showed as
-   * still being signed — on the client's My Team screen, in the candidate's
-   * contracts, and in every count of active placements.
-   *
-   * A contract signed before its start date waits at 'fully_signed' until
-   * the day arrives, because saying a placement is active a fortnight before
-   * anyone starts work is the same lie in the other direction. The nightly
-   * pass promotes those.
+   * 'active' is set by the activation step, which creates the assignment
+   * that payroll and Active Work read, and which only accepts a fully_signed
+   * contract. Setting 'active' here meant a contract signed on or after its
+   * start date could never be activated.
    */
-  const startsInFuture = Boolean(
-    contract.start_date && new Date(contract.start_date).getTime() > Date.now()
-  );
-
   // Derived from the two documents where this database has them, so the
   // contract cannot read as fully signed while one document sits unsent.
   // Falls back to counting signatures on databases without that table.
   let nextStatus = bothParties
-    ? (startsInFuture ? 'fully_signed' : 'active')
+    ? 'fully_signed'
     : role === 'talent' ? 'talent_signed'
     : role === 'client' ? 'client_signed'
     : 'pending_signatures';

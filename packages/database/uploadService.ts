@@ -79,6 +79,47 @@ export const UPLOAD_KINDS = {
     allow: (actor: Actor) => actor.kind === 'admin',
     maxBytes: 15 * 1024 * 1024,
     types: ['application/pdf']
+  },
+
+  /**
+   * The contract an operator issues to a party.
+   *
+   * Contracts are settled as documents between people and uploaded, rather
+   * than assembled from merge fields. Only an operator may put one here,
+   * and the folder is the operator's own id, so one cannot be written over
+   * another operator's.
+   */
+  contract_issued: {
+    bucket: 'contract-files',
+    folder: (actor: Actor) => `issued/${actor.userId}`,
+    allow: (actor: Actor) => actor.kind === 'admin',
+    maxBytes: 25 * 1024 * 1024,
+    types: [
+      'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    ]
+  },
+
+  /**
+   * The signed copy a party returns.
+   *
+   * A client or a candidate, never an operator: an operator uploading a
+   * signed copy on a party's behalf is the one thing this flow must not
+   * quietly allow, because the file is the evidence that the party agreed.
+   * The folder is the party's own id.
+   */
+  contract_signed: {
+    bucket: 'contract-files',
+    folder: (actor: Actor) => `signed/${actor.talentProfileId || actor.userId}`,
+    allow: (actor: Actor) => actor.kind === 'client' || actor.kind === 'talent',
+    maxBytes: 25 * 1024 * 1024,
+    types: [
+      'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'image/png', 'image/jpeg'
+    ]
   }
 } as const;
 
@@ -172,4 +213,18 @@ export function storageUrlFor(bucket: string, path: string): string {
   const base = String(process.env.NEXT_PUBLIC_SUPABASE_URL || '').replace(/\/+$/, '');
   const encoded = path.split('/').map(encodeURIComponent).join('/');
   return `${base}/storage/v1/object/public/${bucket}/${encoded}`;
+}
+
+/**
+ * The folders this caller uploads to for a kind, for storedFileProblem.
+ *
+ * Both spellings of a candidate's folder are accepted: uploads are filed
+ * under the talent profile id, and older ones under the auth user id.
+ */
+export function ownFoldersFor(actor: Actor, kind: UploadKind): { bucket: string; prefixes: string[] } {
+  const spec = UPLOAD_KINDS[kind];
+  const prefixes = new Set<string>();
+  prefixes.add(spec.folder(actor));
+  prefixes.add(spec.folder({ ...(actor as any), talentProfileId: null } as Actor));
+  return { bucket: spec.bucket, prefixes: Array.from(prefixes).filter(Boolean) };
 }

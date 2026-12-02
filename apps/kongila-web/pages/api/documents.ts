@@ -1,6 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { createClient } from '@supabase/supabase-js';
-import { getRequestUser, supersedePreviousVersions } from '@kongila/database';
+import { getRequestUser, supersedePreviousVersions, storedFileProblem, ownFoldersFor } from '@kongila/database';
 import { isVersionedType } from '@kongila/workflows';
 
 // No fallback on purpose. These used to default to the staging project, so a
@@ -102,6 +102,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (!name || !rawType) {
       return res.status(400).json({ error: 'userId, name, and type are required' });
     }
+
+    // The link has to be to a file this candidate uploaded. Document links
+    // are signed for whoever can see the document, so a path to someone
+    // else's file here was a way to read it.
+    const fileProblem = actor.kind === 'admin'
+      ? null
+      : storedFileProblem(fileUrl, [ownFoldersFor(actor, 'talent_document')]);
+    if (fileProblem) return res.status(422).json({ error: fileProblem });
 
     const type = normaliseDocumentType(rawType);
     if (!type) {
@@ -231,6 +239,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
     if (Object.keys(patch).length === 0) {
       return res.status(400).json({ error: 'Nothing to change.' });
+    }
+    if ('file_url' in patch && actor.kind !== 'admin') {
+      const fileProblem = storedFileProblem(patch.file_url, [ownFoldersFor(actor, 'talent_document')]);
+      if (fileProblem) return res.status(422).json({ error: fileProblem });
     }
 
     const { error } = await supabase

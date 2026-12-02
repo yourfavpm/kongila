@@ -15,7 +15,7 @@
 import { getSupabaseClient, isUndefinedColumn } from './index';
 import type { RequestActor as Actor } from './scope';
 import { recordAudit } from './audit';
-import { notifyUsers } from './notify';
+import { notifyUsers, notifyAdmins } from './notify';
 import { contractTransition, normaliseContractStatus } from '@kongila/workflows';
 import { billingModelFor, scheduleProblem, type PaymentSchedule } from '@kongila/workflows';
 import { termsForNewContract } from './billingTermsService';
@@ -415,17 +415,22 @@ export async function createContract(
 }
 
 /**
- * Contracts whose start date has arrived.
+ * Signed contracts whose start date has arrived and that nobody has activated.
  *
- * A contract both sides sign before the start date waits at 'fully_signed',
- * because calling a placement active a fortnight before anyone starts work
- * is a lie. Nothing then moved it on, so it waited for ever and every count
- * of active placements was short. This runs in the nightly pass and is safe
- * to run twice: it only touches contracts still at 'fully_signed' whose
- * start date is today or past.
+ * This used to set them 'active' directly. That skipped the activation step,
+ * which is what creates the assignment that payroll, Active Work and monthly
+ * billing read, and since the activation RPC only accepts 'fully_signed', a
+ * contract moved on here could never be activated afterwards. Every such
+ * engagement started with no assignment and no payroll.
+ *
+ * It now changes nothing. It tells operations which signed contracts are due
+ * or past their start date and still waiting for activation. Safe to run
+ * twice; it only reads. `activated` is kept in the return shape for the
+ * nightly route and is always 0.
  */
 export async function activateDueContracts(): Promise<{
   activated: number;
+  awaitingActivation: number;
   warnings: string[];
 }> {
   const supabase = getSupabaseClient();
@@ -434,26 +439,27 @@ export async function activateDueContracts(): Promise<{
 
   const { data, error } = await supabase
     .from('contracts')
-    .update({ status: 'active', updated_at: new Date().toISOString() })
+    .select('id, role_title, service_type, start_date')
     .eq('status', 'fully_signed')
-    .lte('start_date', today)
-    .select('id, talent_id, client_id');
+    .lte('start_date', today);
 
   if (error) {
-    warnings.push(`Contracts due to start were not activated: ${error.message}`);
-    return { activated: 0, warnings };
+    warnings.push(`Signed contracts due to start could not be checked: ${error.message}`);
+    return { activated: 0, awaitingActivation: 0, warnings };
   }
 
-  // Both sides are told, because the day a placement starts is the day the
-  // invoicing, the payouts and the reviews all begin counting.
-  for (const contract of data || []) {
-    const parties = [contract.talent_id, contract.client_id].filter(Boolean).map(String);
-    if (parties.length === 0) continue;
-    const notice = await notifyUsers(parties, 'contract_signed', {
-      reason: 'This engagement starts today.'
-    }, { sourceRecordId: String(contract.id) });
+  const due = data || [];
+  if (due.length > 0) {
+    const titles = due.slice(0, 5)
+      .map((c: any) => c.role_title || c.service_type || String(c.id)).join(', ');
+    const notice = await notifyAdmins('request_received', {
+      roleTitle: `${due.length} signed contract${due.length === 1 ? '' : 's'} waiting for activation`,
+      reason: `The start date has arrived for ${titles}${due.length > 5 ? ' and others' : ''}. `
+        + 'Open each one in Contracts and choose Start the engagement (or Start the placement) '
+        + 'so the assignment and payroll begin.'
+    }, { inAppOnly: true });
     warnings.push(...notice.warnings);
   }
 
-  return { activated: (data || []).length, warnings };
+  return { activated: 0, awaitingActivation: due.length, warnings };
 }

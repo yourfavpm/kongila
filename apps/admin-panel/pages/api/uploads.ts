@@ -4,7 +4,7 @@ import { getRequestUser, createUploadUrl } from '@kongila/database';
 /**
  * Starting an upload.
  *
- * The portals uploaded straight to Supabase Storage from the browser with
+ * The operations panel uploaded straight to Supabase Storage from the browser with
  * the anon key, choosing the object path themselves, and then called
  * getPublicUrl on the result. Nothing stopped a path being aimed at
  * someone else's folder, and three of the four buckets are private, so

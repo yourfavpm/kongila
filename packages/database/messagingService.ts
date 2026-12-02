@@ -22,6 +22,8 @@
 import { getSupabaseClient } from './index';
 import type { RequestActor as Actor } from './scope';
 import { notifyUsers } from './notify';
+import { storedFileProblem } from './storagePaths';
+import { ownFoldersFor } from './uploadService';
 import { requestTitle } from '@kongila/shared-types';
 
 export interface MessagingResult<T = any> {
@@ -485,6 +487,13 @@ export async function sendMessage(
 
   const conversation = await actorIsParticipant(actor, input.conversationId);
   if (!conversation) return fail(403, 'That conversation is not yours.');
+
+  // An attachment is a file the sender uploaded. Every message is signed on
+  // the way out to everyone in the conversation, so a path to someone
+  // else's file here would hand the whole conversation a link to it.
+  const attachmentProblem = storedFileProblem(input.attachmentUrl,
+    [ownFoldersFor(actor, 'message_attachment')]);
+  if (attachmentProblem) return fail(422, attachmentProblem);
 
   const supabase = getSupabaseClient();
   const now = new Date().toISOString();

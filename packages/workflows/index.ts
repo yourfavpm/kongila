@@ -339,6 +339,8 @@ export * from './matchStatus';
 // by contractStatus.test.ts.
 export * from './contractStatus';
 export * from './contractDocuments';
+export * from './contractUploads';
+export * from './manualInvoice';
 export * from './feeRules';
 
 // Where an offer has got to, and whose move it is. offer_status_enum has

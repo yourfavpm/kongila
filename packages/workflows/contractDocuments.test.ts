@@ -68,10 +68,10 @@ test('each party signing alone is named', () => {
   ]), 'talent_signed');
 });
 
-test('both signed and already started is active', () => {
+test('both signed is fully signed even after the start date; activation is a separate step', () => {
   assert.equal(contractStatusFromDocuments([
     doc('client', 'signed'), doc('talent', 'signed')
-  ]), 'active');
+  ]), 'fully_signed');
 });
 
 test('both signed but starting later waits at fully signed', () => {

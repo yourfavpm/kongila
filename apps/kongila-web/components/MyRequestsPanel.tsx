@@ -1076,7 +1076,10 @@ export default function MyRequestsPanel({
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <div>
                     <div style={{ fontSize: "15px", fontWeight: 700 }}>Contract with {contract.talentName}</div>
-                    <div style={{ fontSize: "13px", color: "#64748B" }}>Status: {contract.status} • Rate: ${contract.rateAmount}/{contract.rateType}</div>
+                    <div style={{ fontSize: "13px", color: "#64748B" }}>
+                      Status: {contract.status}
+                      {Number(contract.clientMonthlyFeeUsd) > 0 && <> • ${Number(contract.clientMonthlyFeeUsd).toLocaleString()}/month</>}
+                    </div>
                   </div>
                   <Button variant="outline" onClick={onSignContract}>View Contract</Button>
                 </div>

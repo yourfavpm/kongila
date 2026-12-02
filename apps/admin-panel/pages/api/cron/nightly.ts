@@ -3,7 +3,10 @@ import {
   ageInvoices,
   checkDocumentExpiry,
   activateDueContracts,
-  alertUpcomingInvoices
+  alertUpcomingInvoices,
+  issueDueRecurringInvoices,
+  secretsMatch,
+  bearerFrom
 } from '@kongila/database';
 
 /**
@@ -36,12 +39,12 @@ import {
  * an endpoint anyone can use to send mail from your domain.
  */
 
+// Compared in constant time: `===` returns sooner the earlier a guess goes
+// wrong, which leaks the secret a character at a time.
 function authorised(req: NextApiRequest): boolean {
   const secret = process.env.CRON_SECRET;
-  if (!secret) return false;
-  const provided = req.headers['x-cron-secret']
-    || (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-  return provided === secret;
+  return secretsMatch(req.headers['x-cron-secret'], secret)
+    || secretsMatch(bearerFrom(req.headers.authorization), secret);
 }
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -80,13 +83,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     documents = { error: error?.message || 'The expiry pass threw.' };
   }
 
-  // Contracts both sides signed ahead of time, whose start date has now
-  // arrived. Without this they waited at 'fully_signed' for ever and every
-  // count of active placements was short.
+  // Signed contracts whose start date has arrived and that nobody has
+  // started. This used to flip them to 'active' itself, which skipped the
+  // activation step that creates the assignment, so payroll never ran and
+  // the contract could not be activated afterwards. It now tells operations.
   let contracts: any = null;
   try {
     const result = await activateDueContracts();
-    contracts = { activated: result.activated };
+    contracts = { awaitingActivation: result.awaitingActivation };
     warnings.push(...(result.warnings || []));
   } catch (error: any) {
     contracts = { error: error?.message || 'The contract activation pass threw.' };
@@ -104,7 +108,19 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     upcoming = { error: error?.message || 'The upcoming invoice pass threw.' };
   }
 
+  // Recurring invoices that fall due today, raised and sent. Without this a
+  // monthly arrangement is a flag on a row that nothing ever acts on, and
+  // the first sign is a client who has not been billed since October.
+  let recurring: any = null;
+  try {
+    const result = await issueDueRecurringInvoices(null, now);
+    recurring = result.ok ? result.data : { error: result.error };
+    warnings.push(...(result.warnings || []));
+  } catch (error: any) {
+    recurring = { error: error?.message || 'The recurring invoice pass threw.' };
+  }
+
   return res.status(200).json({
-    ranAt: now.toISOString(), invoices, documents, contracts, upcoming, warnings
+    ranAt: now.toISOString(), invoices, documents, contracts, upcoming, recurring, warnings
   });
 }

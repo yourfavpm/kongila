@@ -22,10 +22,15 @@ import {
   overdueTransitions,
   disputedAndAgeing,
   overdueMessage,
-  DEFAULT_PAYMENT_TERMS_DAYS
+  DEFAULT_PAYMENT_TERMS_DAYS,
+  serviceLineOf,
+  dueDateOnSend,
+  describeRecurrence
 } from '@kongila/workflows';
 import { buildInvoicePdf, sendEmail, emailIsConfigured } from '@kongila/notifications';
 import { canManageContractInvoice } from './invoiceAccess';
+import { clientCompanyOwns } from './clientAccess';
+import { invoiceVisibleToClient } from './scope';
 
 export interface DeliveryResult<T = any> {
   ok: boolean;
@@ -41,6 +46,61 @@ function fail(status: number, error: string): DeliveryResult {
 
 function monthOf(date: Date): string {
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
+ * Puts a number on an invoice before anything is emailed.
+ *
+ * The number used to be worked out, printed on the PDF, emailed, and only
+ * then saved. Two invoices sent at the same moment read the same "highest
+ * so far" and both went out as the same number, and by the time anything
+ * could notice, both clients had them. The number is now written first, only
+ * onto an invoice that has none, and the unique index on invoice_number
+ * (2026-12-02 migration) turns a collision into a retry with the next one.
+ *
+ * Already-numbered invoices keep their number, so a resend after a failed
+ * email reuses it rather than burning another.
+ */
+async function reserveInvoiceNumber(invoice: any, issuedAt: Date): Promise<string | { error: string }> {
+  if (invoice.invoice_number) return String(invoice.invoice_number);
+
+  const supabase = getSupabaseClient();
+  const period = monthOf(issuedAt);
+  const taken = new Set<string>();
+
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const { data: issued } = await supabase
+      .from('invoices')
+      .select('invoice_number')
+      .like('invoice_number', `KNG-INV-${period.replace('-', '')}-%`);
+    const known = [...(issued || []).map((r: any) => r.invoice_number).filter(Boolean), ...taken];
+    const candidate = nextInvoiceNumber(period, known);
+
+    const { data: claimed, error } = await supabase
+      .from('invoices')
+      .update({ invoice_number: candidate })
+      .eq('id', invoice.id)
+      .is('invoice_number', null)
+      .select('invoice_number');
+
+    if (!error && claimed && claimed.length > 0) return candidate;
+
+    if (!error) {
+      // Someone else numbered this same invoice meanwhile: use theirs.
+      const { data: current } = await supabase
+        .from('invoices').select('invoice_number').eq('id', invoice.id).maybeSingle();
+      if (current?.invoice_number) return String(current.invoice_number);
+      return { error: 'The invoice could not be numbered.' };
+    }
+
+    // 23505: another invoice took this number first. Try the next.
+    if (String((error as any).code) === '23505') {
+      taken.add(candidate);
+      continue;
+    }
+    return { error: `The invoice could not be numbered: ${error.message}` };
+  }
+  return { error: 'The invoice could not be numbered after several attempts. Try again.' };
 }
 
 /**
@@ -105,11 +165,21 @@ function describeInvoice(invoice: any): string | null {
   return `${line} fee`;
 }
 
-async function invoicePdfFor(invoice: any): Promise<Buffer> {
+/**
+ * The branded PDF for an invoice row.
+ *
+ * Exported so the invoice builder can show an operator exactly what the
+ * client will receive before it is sent, rather than a screen approximation
+ * of it that is a little different.
+ */
+export async function invoicePdfFor(invoice: any): Promise<Buffer> {
   const supabase = getSupabaseClient();
 
   const { data: lines } = await supabase
-    .from('invoice_line_items').select('*').eq('invoice_id', invoice.id);
+    .from('invoice_line_items').select('*').eq('invoice_id', invoice.id)
+    // In the order they were written. Without this the PDF could list an
+    // invoice's lines in a different order from the screen that built it.
+    .order('created_at');
 
   // The company name is on organizations. client_profiles has no
   // company_name column, so asking it for one returned nothing and every
@@ -165,7 +235,29 @@ async function invoicePdfFor(invoice: any): Promise<Buffer> {
     .eq('key', 'contracting_entity_bank')
     .maybeSingle();
 
+  // What the builder recorded, printed. Notes, the PO number, the tax label
+  // and the recurrence were saved and never reached the page.
+  //
+  // The discount is not a column: the builder takes it off the subtotal
+  // before tax, so it is whatever subtotal plus tax exceeds the total by.
+  // Reading it that way also covers every invoice already written.
+  const subtotal = Number(invoice.subtotal_usd ?? invoice.amount ?? 0);
+  const tax = Number(invoice.tax_amount_usd || 0);
+  const total = Number(invoice.total_usd ?? invoice.amount ?? 0);
+  const discount = Math.max(0, Math.round((subtotal + tax - total) * 100) / 100);
+
+  const rate = invoice.tax_rate_pct == null ? null : Number(invoice.tax_rate_pct);
+  const label = invoice.tax_label ? String(invoice.tax_label).trim() : '';
+  const taxLabel = label
+    ? (rate != null && Number.isFinite(rate) && !label.includes('%') ? `${label} ${rate}%` : label)
+    : (rate != null && Number.isFinite(rate) && rate > 0 ? `Tax ${rate}%` : null);
+
   return buildInvoicePdf({
+    notes: invoice.notes ? String(invoice.notes) : null,
+    poNumber: invoice.po_number ? String(invoice.po_number) : null,
+    discount,
+    taxLabel,
+    recurrenceLabel: describeRecurrence(invoice.recurrence, invoice.recurrence_day),
     invoiceNumber: invoice.invoice_number || invoice.id,
     issuedAt: invoice.issued_at || invoice.created_at,
     dueDate: invoice.due_date,
@@ -187,9 +279,9 @@ async function invoicePdfFor(invoice: any): Promise<Buffer> {
       unitAmount: Number(line.unit_amount || 0),
       amount: Number(line.amount || 0)
     })),
-    subtotal: Number(invoice.subtotal_usd ?? invoice.amount ?? 0),
-    tax: Number(invoice.tax_amount_usd || 0),
-    total: Number(invoice.total_usd ?? invoice.amount ?? 0),
+    subtotal,
+    tax,
+    total,
     status: invoice.status,
     payTo: payToSetting?.value ? String(payToSetting.value).replace(/^"|"$/g, '') : null
   });
@@ -208,10 +300,11 @@ export async function getInvoicePdf(
 
   if (!invoice) return fail(404, 'That invoice does not exist.');
   if (actor.kind === 'talent') return fail(403, 'Invoices are between Kongila and the client.');
-  if (actor.kind === 'client' && String(invoice.client_id) !== String(actor.userId)) {
+  if (actor.kind === 'client' && !(await clientCompanyOwns(actor, invoice.client_id))) {
     return fail(403, 'That invoice is not yours.');
   }
-  if (String(invoice.status).toLowerCase() === 'draft' && actor.kind !== 'admin') {
+  // The same rule as the lists: no drafts, and no void that was never sent.
+  if (actor.kind !== 'admin' && !invoiceVisibleToClient(invoice)) {
     return fail(404, 'That invoice has not been issued yet.');
   }
 
@@ -271,8 +364,31 @@ export async function sendInvoice(
     return fail(409, 'That client has no email address on file.');
   }
 
-  const issuedAt = invoice.issued_at ? new Date(invoice.issued_at) : new Date();
-  const { number, paymentTermsDays, dueDate } = await assignNumberAndDueDate(invoice, issuedAt);
+  // The date on the invoice: the one the operator chose in the builder, if
+  // there is one. Recurring copies are dated the day they go out, so a copy
+  // caught up after a missed run is not dated in the past.
+  const chosenIssueDate = String(invoice.origin || '').toLowerCase() === 'manual'
+    && /^\d{4}-\d{2}-\d{2}/.test(String(invoice.issue_date || ''))
+    ? new Date(`${String(invoice.issue_date).slice(0, 10)}T00:00:00Z`)
+    : null;
+  const issuedAt = invoice.issued_at ? new Date(invoice.issued_at) : (chosenIssueDate || new Date());
+
+  const reserved = await reserveInvoiceNumber(invoice, issuedAt);
+  if (typeof reserved !== 'string') return fail(409, reserved.error);
+  invoice.invoice_number = reserved;
+
+  // An invoice written in the builder goes out with the due date the
+  // operator chose and the preview showed. Only invoices from the billing
+  // engine take theirs from the contract's terms.
+  // Measured from today, not the issue date: what matters is whether the
+  // client still has time to pay when it lands.
+  const kept = dueDateOnSend(invoice, new Date().toISOString());
+  if (kept && !kept.ok) return fail(409, kept.error);
+
+  const assigned = await assignNumberAndDueDate(invoice, issuedAt);
+  const number = assigned.number;
+  const paymentTermsDays = kept ? kept.paymentTermsDays : assigned.paymentTermsDays;
+  const dueDate = kept ? kept.dueDate : assigned.dueDate;
 
   const prepared = {
     ...invoice,
@@ -335,6 +451,30 @@ export async function sendInvoice(
       `The invoice was emailed but the record was not updated: ${error.message}. `
       + 'It may send twice if you retry.'
     );
+  }
+
+  // A placement starts once its fee has been invoiced. raisePlacementInvoice
+  // used to record that when it drafted the fee; invoices are now written by
+  // hand, so nothing did, and a signed placement could never be started.
+  // Sending an invoice on a placement contract is what records it now.
+  if (invoice.contract_id) {
+    const { data: placement } = await supabase
+      .from('contracts')
+      .select('id, service_type, placement_fee_invoiced_at')
+      .eq('id', invoice.contract_id)
+      .maybeSingle();
+    if (placement && serviceLineOf(placement.service_type) === 'placement'
+      && !placement.placement_fee_invoiced_at) {
+      const { error: stampError } = await supabase
+        .from('contracts')
+        .update({ placement_fee_invoiced_at: now })
+        .eq('id', placement.id)
+        .is('placement_fee_invoiced_at', null);
+      if (stampError) {
+        warnings.push(`The invoice was sent, but the placement was not marked as invoiced: ${stampError.message}. `
+          + 'Starting the placement will be refused until it is.');
+      }
+    }
   }
 
   await recordAudit(actor, {

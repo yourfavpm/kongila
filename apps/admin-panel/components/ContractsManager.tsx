@@ -1,6 +1,7 @@
 import { apiFetch } from '../lib/apiFetch';
+import { downloadFile } from '../lib/authedFile';
 import React, { useEffect, useState } from 'react';
-import GenerateContractModal from './GenerateContractModal';
+import InvoiceBuilder from './InvoiceBuilder';
 import { GlassCard, Chip } from '@kongila/ui';
 import { formatCurrency, formatDate } from '@kongila/utils';
 import { documentToHtml } from '@kongila/contracts';
@@ -83,7 +84,8 @@ export default function ContractsManager({
    * screen and a contract was drafted, separately, from an empty form, by
    * somebody retyping the figures. These are the ones waiting.
    */
-  const [generateFor, setGenerateFor] = useState<any | null>(null);
+  /** The contract an invoice is being written against, if any. */
+  const [invoiceFor, setInvoiceFor] = useState<any | null>(null);
 
   /**
    * The selected contract's documents and invoices.
@@ -248,7 +250,22 @@ export default function ContractsManager({
     return Math.floor(diff / (1000 * 3600 * 24));
   };
 
-  const filteredContracts = contracts.filter((c: any) => contractFilter === 'All' ? true : c.status?.toLowerCase().replace('_', ' ') === contractFilter.toLowerCase());
+  /**
+   * Only contracts that exist.
+   *
+   * A contract is in force once both parties have returned a signed copy and
+   * both have been approved. Anything earlier is paperwork being chased, and
+   * it belongs in the Offer Queue with the offer it came from. Keeping the
+   * two apart is what makes this table answerable at a glance: everything in
+   * it is an agreement somebody can be invoiced against.
+   */
+  const EXECUTED = ['active', 'fully_signed', 'signed', 'ended', 'terminated', 'closed'];
+  const executedContracts = contracts.filter((c: any) =>
+    EXECUTED.includes(String(c.status || '').toLowerCase()));
+
+  const filteredContracts = executedContracts.filter((c: any) => contractFilter === 'All'
+    ? true
+    : c.status?.toLowerCase().replace('_', ' ') === contractFilter.toLowerCase());
   const selectedEngagement = selectedContract ? engagementRows.find((row: any) => String(row.contract_id) === String(selectedContract.id)) : null;
   const isSelectedPlacement = ['hire talent', 'direct hire', 'direct_hire', 'placement']
     .some(value => String(selectedContract?.serviceType || selectedContract?.service_type || '').toLowerCase().includes(value));
@@ -393,22 +410,30 @@ export default function ContractsManager({
       <div className="page-header">
         <div>
           <h1 className="page-title">Contracts</h1>
-          <p className="page-subtitle">Review contracts, signatures and invoices in one place.</p>
+          <p className="page-subtitle">
+            Agreements in force. Both parties have signed and both copies have been approved.
+          </p>
         </div>
-        <button className="btn-primary" onClick={() => awaitingContract[0] && setGenerateFor(awaitingContract[0])} disabled={!awaitingContract.length} title={!awaitingContract.length ? 'No accepted offers are waiting for a contract' : ''}>Start creating contracts{awaitingContract.length ? ` (${awaitingContract.length})` : ''}</button>
       </div>
 
-      {templateLoadError && (
-        <div role="alert" style={{ background: '#FEF2F2', color: '#991B1B', border: '1px solid #FECACA', borderRadius: 10, padding: 12, marginBottom: 14 }}>
-          {templateLoadError} Contracts are generated from published templates, so generation will
-          fail until this is fixed. The wording itself lives in Contract Templates.
+      {/* Paperwork in flight lives in the Offer Queue, which is where it is
+          being chased. This table is agreements that exist, so an operator
+          reading it does not have to check whether each one is real. */}
+      {awaitingContract.length > 0 && (
+        <div style={{
+          background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 10,
+          padding: '12px 14px', marginBottom: 16, fontSize: 12.5, color: '#1D4ED8', lineHeight: 1.6
+        }}>
+          {awaitingContract.length} accepted offer{awaitingContract.length === 1 ? ' is' : 's are'} waiting
+          for a contract. Prepare them in the Offer Queue: upload each party's contract, send it, and
+          approve the signed copies that come back.
         </div>
       )}
 
 
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '20px' }}>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-              {['All', 'Draft', 'Pending Signatures', 'Signed', 'Active', 'Terminated', 'Voided'].map(f => (
+              {['All', 'Active', 'Signed', 'Ended', 'Terminated'].map(f => (
                 <button key={f} onClick={() => setContractFilter(f)} style={{ padding: '6px 14px', borderRadius: '999px', border: `1px solid ${contractFilter === f ? 'var(--kongila-blue)' : 'var(--border-glass)'}`, background: contractFilter === f ? 'var(--kongila-blue-glow)' : 'var(--bg-secondary)', color: contractFilter === f ? 'var(--kongila-blue)' : 'var(--text-secondary)', fontWeight: contractFilter === f ? 600 : 400, fontSize: '12px', cursor: 'pointer' }}>{f}</button>
               ))}
             </div>
@@ -519,13 +544,17 @@ export default function ContractsManager({
                             className="btn-secondary" style={{ fontSize: 11.5, height: 28, padding: '0 12px', borderRadius: 6 }}>
                             {detailPreview ? 'Edit the wording' : 'Read it as a document'}
                           </button>
-                          <a
-                            href={`/api/contracts/documents?view=pdf&contractId=${encodeURIComponent(String(selectedContract.id))}&audience=${detailTab === 'client' ? 'client' : 'talent'}`}
+                          <button
+                            type="button"
+                            onClick={() => downloadFile(
+                              `/api/contracts/documents?view=pdf&contractId=${encodeURIComponent(String(selectedContract.id))}&audience=${detailTab === 'client' ? 'client' : 'talent'}`,
+                              'contract.pdf'
+                            ).catch((cause: any) => setDetailError(cause?.message || 'That PDF could not be downloaded.'))}
                             className="btn-secondary"
-                            style={{ fontSize: 11.5, height: 28, padding: '0 12px', borderRadius: 6, display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}
+                            style={{ fontSize: 11.5, height: 28, padding: '0 12px', borderRadius: 6 }}
                           >
                             Download the PDF
-                          </a>
+                          </button>
                         </div>
 
                         {detailPreview ? (
@@ -782,13 +811,13 @@ export default function ContractsManager({
                   const canManage = permissions.includes('contracts.manage');
                   const awaitingSignature = ['pending_signatures', 'client_signed', 'talent_signed'].includes(status);
 
-                  const currentPeriod = new Date().toISOString().slice(0, 7);
-                  const currentPeriodHasInvoice = (detail?.invoices || []).some((invoice: any) =>
-                    String(invoice.period || '') === currentPeriod && String(invoice.status).toLowerCase() !== 'void');
-                  const canPrepareContractInvoice = isSelectedPlacement
-                    ? !selectedContract.placementFeeInvoicedAt
-                    : ['outsourcing', 'managed_workforce'].includes(selectedLine)
-                      && status === 'active' && !currentPeriodHasInvoice;
+                  // Invoices are written, not derived. Anything in force can be
+                  // billed, as many times as the work calls for: a monthly
+                  // arrangement, a one-off fee, a milestone. What may not be
+                  // billed is an agreement nobody has signed, and nothing that
+                  // is unsigned reaches this table.
+                  const canInvoice = ['active', 'fully_signed', 'signed', 'ended'].includes(status);
+
                   const next =
                     (status === 'signed' || status === 'fully_signed')
                       ? { label: isSelectedPlacement ? 'Start the placement' : 'Start the engagement', run: () => setActivationContract(selectedContract) }
@@ -797,9 +826,9 @@ export default function ContractsManager({
                   return (
                     <div style={{ borderTop: '1px solid #E2E8F0', paddingTop: 16, marginTop: 4 }}>
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                        {canPrepareContractInvoice && canManageInvoices && (
-                          <button onClick={() => handlePlacementActivation(selectedContract)} disabled={saving} className="btn-primary" style={{ fontSize: 13, height: 36, padding: '0 18px', borderRadius: 8 }}>
-                            {saving ? 'Preparing invoice…' : isSelectedPlacement ? 'Prepare placement invoice' : 'Prepare monthly invoice'}
+                        {canInvoice && canManageInvoices && (
+                          <button onClick={() => setInvoiceFor(selectedContract)} className="btn-primary" style={{ fontSize: 13, height: 36, padding: '0 18px', borderRadius: 8 }}>
+                            Generate invoice
                           </button>
                         )}
                         {next && canManage && (
@@ -821,10 +850,11 @@ export default function ContractsManager({
                         )}
                       </div>
 
-                      {selectedContract.placementFeeInvoicedAt && (
-                        <p style={{ margin: '10px 0 0', fontSize: 12, color: '#166534' }}>
-                          Placement invoice draft prepared{selectedContract.placementInvoiceId ? ` · ${selectedContract.placementInvoiceId}` : ''}.
-                          Review and send it from the invoice panel.
+                      {canInvoice && canManageInvoices && (
+                        <p style={{ margin: '10px 0 0', fontSize: 12, color: '#64748B', lineHeight: 1.6 }}>
+                          Nothing on the invoice is filled in from this contract except who it is
+                          addressed to. You choose the service, the lines, the amounts and whether
+                          it repeats.
                         </p>
                       )}
                       {status === 'active' && (
@@ -841,20 +871,11 @@ export default function ContractsManager({
             )}
           </div>
 
-      {generateFor && (
-        <GenerateContractModal
-          offer={generateFor}
-          offers={awaitingContract}
-          onClose={() => setGenerateFor(null)}
-          onGenerated={(result: any) => {
-            if (result?.contract) setContracts([result.contract, ...contracts]);
-            setGenerateFor(null);
-            setActivationMessage(
-              result?.warnings?.length
-                ? result.warnings.join(' ')
-                : 'Contract generated with draft signature documents. Prepare invoices separately when ready.'
-            );
-          }}
+      {invoiceFor && (
+        <InvoiceBuilder
+          contractId={String(invoiceFor.id)}
+          onClose={() => setInvoiceFor(null)}
+          onSaved={() => { /* the finance screen reads the invoice list itself */ }}
         />
       )}
 

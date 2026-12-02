@@ -14,14 +14,15 @@
 // external links, data URIs and the onboarding video are untouched.
 // ─────────────────────────────────────────────────────────────────────────────
 
+// Parsing lives in storagePaths so the write-time ownership check can share it.
+import { parseStorageUrl } from './storagePaths';
+export { parseStorageUrl };
+
 /** How long a signed URL stays valid. */
 const SIGNED_URL_TTL_SECONDS = 60 * 60;
 
 /** Re-sign a little before expiry so a cached link is never handed out stale. */
 const CACHE_TTL_MS = 50 * 60 * 1000;
-
-/** Matches both public and already-signed Supabase storage object URLs. */
-const STORAGE_URL = /\/storage\/v1\/object\/(?:public|sign)\/([^/?]+)\/([^?#]+)/;
 
 interface CacheEntry {
   url: string;
@@ -34,21 +35,6 @@ function cacheKey(bucket: string, path: string): string {
   return `${bucket}::${path}`;
 }
 
-/** Pulls the bucket and object path out of a storage URL, or null if it isn't one. */
-export function parseStorageUrl(value: unknown): { bucket: string; path: string } | null {
-  if (typeof value !== 'string' || !value.includes('/storage/v1/object/')) return null;
-  const match = value.match(STORAGE_URL);
-  if (!match) return null;
-  const bucket = match[1];
-  let path = match[2];
-  try {
-    path = decodeURIComponent(path);
-  } catch {
-    // Leave the raw path if it isn't valid percent-encoding.
-  }
-  if (!bucket || !path) return null;
-  return { bucket, path };
-}
 
 /** Walks any value and calls visit() on every string it finds. */
 function walkStrings(node: any, visit: (s: string) => void, depth = 0): void {

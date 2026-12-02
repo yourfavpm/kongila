@@ -67,7 +67,9 @@ export async function sendEmailOtp(input: {
   if (!emailIsConfigured()) {
     const missing = emailConfigurationMissing();
     console.error(`[auth-email-otp] email sender is missing ${missing.join(', ')} on this web deployment.`);
-    return fail(503, `Email verification is unavailable on this web deployment. Missing: ${missing.join(', ')}. Check this app's /api/config-check and redeploy after correcting its server environment.`);
+    // Which variables are missing is in the server log above and at
+    // /api/config-check for operators. It is not for the person signing up.
+    return fail(503, 'Email verification is temporarily unavailable. Please try again later or contact Kongila support.');
   }
 
   let secret: string;
@@ -273,11 +275,19 @@ export async function createAccountWithEmailOtp(input: {
   if (companyName.length > 200) return fail(400, 'Company name is too long.');
 
   try {
-    const existing = await findApplicationUser(email);
-    if (existing) return fail(409, 'This email already has an account. Sign in or reset your password.');
-
+    // The code first, then whether the account exists.
+    //
+    // The other way round, anyone could post an email and any six digits and
+    // be told whether that address had an account. A signup code is never
+    // sent to an address that already has one (sendEmailOtp answers with the
+    // same generic message either way), so for a registered address the code
+    // simply fails, with the same words as a wrong code. Only someone who
+    // received a code, and so owns the inbox, reaches the check below.
     const verified = await consumeEmailOtp(email, 'signup', code);
     if (!verified) return fail(400, 'That code is invalid or expired. Request a new code and try again.');
+
+    const existing = await findApplicationUser(email);
+    if (existing) return fail(409, 'This email already has an account. Sign in or reset your password.');
 
     const supabase = getSupabaseClient();
     const { data, error } = await supabase.auth.admin.createUser({

@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import BillingTermsPanel from './BillingTermsPanel';
 import { apiFetch } from '../lib/apiFetch';
+import { downloadFile } from '../lib/authedFile';
 import { GlassCard as Card, NeonButton as Button, Badge, promptInApp } from '@kongila/ui';
 import { formatCurrency, formatDate } from '@kongila/utils';
 import { Invoice, TalentPayout, FeeConfig, FeeAuditLog, TalentProfile, Contract } from '@kongila/shared-types';
@@ -647,7 +648,16 @@ export default function FinanceManager({
                       {(inv.status === 'sent' || inv.status === 'overdue') && (
                         <button onClick={() => handleUpdateInvoiceStatus(inv.id, 'paid')} style={{ background: 'none', border: 'none', color: '#10B981', cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}>Mark paid</button>
                       )}
-                      <a href={`/api/finance?view=pdf&invoiceId=${encodeURIComponent(inv.id)}`} style={{ color: '#64748B', fontSize: '13px', fontWeight: 600, textDecoration: 'none' }}>PDF</a>
+                      <button
+                        type="button"
+                        onClick={() => downloadFile(
+                          `/api/finance?view=pdf&invoiceId=${encodeURIComponent(inv.id)}`,
+                          `${inv.invoiceNumber || inv.id}.pdf`
+                        ).catch((cause: any) => alert(cause?.message || 'That PDF could not be downloaded.'))}
+                        style={{ background: 'none', border: 'none', padding: 0, color: '#64748B', fontSize: '13px', fontWeight: 600, cursor: 'pointer' }}
+                      >
+                        PDF
+                      </button>
                     </div>
                   </td>
                 </tr>

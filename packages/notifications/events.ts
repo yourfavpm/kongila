@@ -92,6 +92,15 @@ export type NotificationEvent =
   | 'contract_terminated'
   | 'contract_voided'
   | 'contract_unsigned_chase'
+  // ── Contracts by upload ───────────────────────────────────────────────
+  // The wording is settled off the platform, so a party receives a file to
+  // sign and returns a signed copy. These say that, rather than pointing at
+  // a signing page that no longer exists for this flow.
+  | 'contract_document_sent'
+  | 'contract_document_reminder'
+  | 'contract_copy_received'
+  | 'contract_copy_rejected'
+  | 'contract_executed'
   | 'compliance_document_expiring'
   // Vetting
   | 'stage_advanced'
@@ -196,6 +205,10 @@ export interface NotificationContext {
   reference?: string;
   /** Formatted date the money is or was due. */
   dueDate?: string;
+  /** The name of a file a party has been sent or has returned. */
+  fileName?: string;
+  /** How long a document has been with a party, in whole days. */
+  daysWaiting?: number;
   daysOverdue?: number;
   /** When an engagement begins, already formatted. */
   startDate?: string;
@@ -983,6 +996,79 @@ export function buildNotification(
         inApp: 'Contract signed. Onboarding starts next.'
       };
 
+    // ── Contracts by upload ─────────────────────────────────────────────────
+    case 'contract_document_sent':
+      return {
+        module: 'contracts',
+        alsoInApp: true,
+        subject: `Your contract is ready to sign${ctx.roleTitle ? ` — ${ctx.roleTitle}` : ''}`,
+        body: withAction(
+          `${hi}\n\nYour contract${ctx.roleTitle ? ` for ${ctx.roleTitle}` : ''} is ready. `
+          + 'Download it, read it in full, sign it, and upload the signed copy in your portal.'
+          + (ctx.rateSummary ? `\n\n${ctx.rateSummary}` : '')
+          + (ctx.deadline ? `\n\nPlease return it by ${ctx.deadline}.` : ''),
+          ctx, 'Open your contract'
+        ) + `\n\n${SIGN_OFF}`,
+        inApp: `Contract ready to sign${ctx.roleTitle ? ` — ${ctx.roleTitle}` : ''}. Download it and upload your signed copy.`
+      };
+
+    case 'contract_document_reminder':
+      return {
+        module: 'contracts',
+        alsoInApp: true,
+        subject: `A reminder: your contract is waiting${ctx.roleTitle ? ` — ${ctx.roleTitle}` : ''}`,
+        body: withAction(
+          `${hi}\n\nYour contract${ctx.roleTitle ? ` for ${ctx.roleTitle}` : ''} is still waiting for a signed copy`
+          + `${ctx.daysWaiting ? `, ${ctx.daysWaiting} day${ctx.daysWaiting === 1 ? '' : 's'} after it was sent` : ''}. `
+          + 'Download it, sign it, and upload the signed copy in your portal.'
+          + (ctx.deadline ? `\n\nPlease return it by ${ctx.deadline}.` : ''),
+          ctx, 'Open your contract'
+        ) + `\n\n${SIGN_OFF}`,
+        inApp: 'Your signed contract is still outstanding.'
+      };
+
+    case 'contract_copy_received':
+      return {
+        module: 'contracts',
+        alsoInApp: true,
+        subject: `Signed contract returned${ctx.roleTitle ? ` — ${ctx.roleTitle}` : ''}`,
+        body: withAction(
+          `${hi}\n\n${ctx.signerName || 'A party'} has returned their signed contract`
+          + `${ctx.roleTitle ? ` for ${ctx.roleTitle}` : ''}`
+          + `${ctx.fileName ? ` (${ctx.fileName})` : ''}. It is waiting for you to check and approve it.`,
+          ctx, 'Review the signed copy'
+        ) + `\n\n${SIGN_OFF}`,
+        inApp: `${ctx.signerName || 'A party'} returned their signed contract. It needs approving.`
+      };
+
+    case 'contract_copy_rejected':
+      return {
+        module: 'contracts',
+        alsoInApp: true,
+        subject: `Your signed contract needs re-sending${ctx.roleTitle ? ` — ${ctx.roleTitle}` : ''}`,
+        body: withAction(
+          `${hi}\n\nThe signed copy you uploaded${ctx.roleTitle ? ` for ${ctx.roleTitle}` : ''} could not be accepted.`
+          + (ctx.reason ? `\n\n${ctx.reason}` : '')
+          + '\n\nPlease download the contract again, sign it, and upload a new copy.',
+          ctx, 'Upload another copy'
+        ) + `\n\n${SIGN_OFF}`,
+        inApp: 'Your signed contract was not accepted. Please upload another copy.'
+      };
+
+    case 'contract_executed':
+      return {
+        module: 'contracts',
+        alsoInApp: true,
+        subject: `Contract complete${ctx.roleTitle ? ` — ${ctx.roleTitle}` : ''}`,
+        body: withAction(
+          `${hi}\n\nBoth parties have signed${ctx.roleTitle ? ` the contract for ${ctx.roleTitle}` : ''} `
+          + 'and it is now in force. A copy is in your portal whenever you need it.'
+          + (ctx.startDate ? `\n\nThe engagement starts on ${ctx.startDate}.` : ''),
+          ctx, 'View the contract'
+        ) + `\n\n${SIGN_OFF}`,
+        inApp: 'Your contract is complete and in force.'
+      };
+
     case 'contract_signature_recorded':
       return {
         module: 'contracts',
@@ -1471,6 +1557,8 @@ export const ALL_NOTIFICATION_EVENTS: NotificationEvent[] = [
   'offer_submitted_for_review', 'offer_extended', 'offer_accepted', 'offer_declined',
   'contract_ready', 'contract_signed', 'contract_signature_recorded', 'contract_renewal_due', 'contract_terminated',
   'contract_voided', 'contract_unsigned_chase', 'compliance_document_expiring',
+  'contract_document_sent', 'contract_document_reminder', 'contract_copy_received',
+  'contract_copy_rejected', 'contract_executed',
   'stage_advanced', 'application_rejected',
   'assessment_assigned', 'assessment_marked',
   'work_simulation_assigned', 'work_simulation_marked',

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { scopeDbForUser, filterDbByPermissions } from './scope.ts';
+import { scopeDbForUser, filterDbByPermissions, contractForClient, contractForTalent, invoiceVisibleToClient, invoiceForClient } from './scope.ts';
 
 test('talent interview scope includes profile-id and auth-user-id records only', () => {
   const db = {
@@ -180,4 +180,102 @@ test('no permissions means no permissioned collections', () => {
 test('filtering does not remove a key, so callers that filter it still work', () => {
   const filtered = filterDbByPermissions({ talents: [{ id: 't1' }] }, []);
   assert.ok(Array.isArray(filtered.talents));
+});
+
+// ── contracts: neither side sees the other's money ──────────────────────────
+
+const fullContract = {
+  id: 'contract-1', clientId: 'client-user-1', talentId: 'talent-1',
+  clientName: 'Northwind', talentName: 'Ada', role: 'Engineer', status: 'Active',
+  // the client's side
+  clientMonthlyFeeUsd: 6000, clientContractBody: 'client terms', placementFeeUsd: 1200,
+  placementFeeInvoicedAt: '2026-11-01', invoicedBalance: 6000,
+  // the talent's side
+  salary: 4000, rateAmount: 4000, totalEarned: 8000, nextPayout: 4000, nextPayoutDate: '2026-12-31',
+  // nobody's: a column added to the mapping later must stay hidden by default
+  someFutureMarginColumn: 2000
+};
+
+test('a client sees what they are charged, never what the talent is paid', () => {
+  const scoped = scopeDbForUser({ contracts: [fullContract] }, {
+    userId: 'client-user-1', email: null, role: 'client',
+    kind: 'client' as const, organizationId: null, talentProfileId: null
+  });
+  const [c] = scoped.contracts;
+  assert.equal(c.clientMonthlyFeeUsd, 6000);
+  assert.equal(c.placementFeeUsd, 1200);
+  for (const f of ['salary', 'rateAmount', 'totalEarned', 'nextPayout', 'nextPayoutDate', 'someFutureMarginColumn']) {
+    assert.equal(f in c, false, `client should not see ${f}`);
+  }
+});
+
+test('a talent sees what they are paid, never what the client is charged', () => {
+  const scoped = scopeDbForUser({ talents: [{ id: 'talent-1' }], contracts: [fullContract] }, {
+    userId: 'auth-user-1', email: null, role: 'talent',
+    kind: 'talent' as const, organizationId: null, talentProfileId: 'talent-1'
+  });
+  const [c] = scoped.contracts;
+  assert.equal(c.salary, 4000);
+  assert.equal(c.clientName, 'Northwind');
+  for (const f of ['clientMonthlyFeeUsd', 'clientContractBody', 'placementFeeUsd', 'placementFeeInvoicedAt', 'invoicedBalance', 'someFutureMarginColumn']) {
+    assert.equal(f in c, false, `talent should not see ${f}`);
+  }
+});
+
+test('the per-role views agree with the snapshot scoping', () => {
+  assert.deepEqual(Object.keys(contractForClient(fullContract)).includes('salary'), false);
+  assert.deepEqual(Object.keys(contractForTalent(fullContract)).includes('clientMonthlyFeeUsd'), false);
+});
+
+// ── invoices: clients see what was issued to them, without the margin ───────
+
+test('a draft is never the client\'s, a void one only if it was issued', () => {
+  assert.equal(invoiceVisibleToClient({ status: 'draft' }), false);
+  assert.equal(invoiceVisibleToClient({ status: 'DRAFT' }), false);
+  assert.equal(invoiceVisibleToClient({ status: 'void' }), false);
+  assert.equal(invoiceVisibleToClient({ status: 'void', issued_at: '2026-11-01' }), true);
+  assert.equal(invoiceVisibleToClient({ status: 'void', issuedAt: '2026-11-01' }), true);
+  for (const status of ['sent', 'overdue', 'paid']) {
+    assert.equal(invoiceVisibleToClient({ status }), true, status);
+  }
+});
+
+test('the margin never reaches the client', () => {
+  const out = invoiceForClient({ id: 'i1', totalUsd: 6000, platformMarginUsd: 2000, platform_margin_usd: 2000, createdBy: 'op-1' });
+  assert.equal(out.totalUsd, 6000);
+  assert.equal('platformMarginUsd' in out, false);
+  assert.equal('platform_margin_usd' in out, false);
+  assert.equal('createdBy' in out, false);
+});
+
+test('the client snapshot drops drafts and unissued voids', () => {
+  const scoped = scopeDbForUser({
+    invoices: [
+      { id: 'draft', clientId: 'client-user-1', status: 'draft', platformMarginUsd: 1 },
+      { id: 'sent', clientId: 'client-user-1', status: 'sent', platformMarginUsd: 1 },
+      { id: 'void-unissued', clientId: 'client-user-1', status: 'void' },
+      { id: 'void-issued', clientId: 'client-user-1', status: 'void', issuedAt: '2026-11-01' },
+      { id: 'someone-else', clientId: 'client-user-2', status: 'sent' }
+    ],
+    payments: [{ id: 'pay-on-draft', invoiceId: 'draft' }, { id: 'pay-on-sent', invoiceId: 'sent' }]
+  }, {
+    userId: 'client-user-1', email: null, role: 'client',
+    kind: 'client' as const, organizationId: null, talentProfileId: null
+  });
+  assert.deepEqual(scoped.invoices.map((i: any) => i.id), ['sent', 'void-issued']);
+  assert.equal('platformMarginUsd' in scoped.invoices[0], false);
+  assert.deepEqual(scoped.payments.map((p: any) => p.id), ['pay-on-sent']);
+});
+
+test('a candidate does not see a contract operations has not sent yet', () => {
+  const scoped = scopeDbForUser({ talents: [{ id: 'talent-1' }], contracts: [
+    { ...fullContract, id: 'unsent', status: 'Pending' },
+    { ...fullContract, id: 'draft', status: 'draft' },
+    { ...fullContract, id: 'sent', status: 'Pending Signatures' },
+    { ...fullContract, id: 'signed', status: 'Signed' }
+  ] }, {
+    userId: 'auth-user-1', email: null, role: 'talent',
+    kind: 'talent' as const, organizationId: null, talentProfileId: 'talent-1'
+  });
+  assert.deepEqual(scoped.contracts.map((c: any) => c.id), ['sent', 'signed']);
 });

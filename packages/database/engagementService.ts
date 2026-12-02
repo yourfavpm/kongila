@@ -184,7 +184,8 @@ export async function activateEngagement(actor: Actor, input: EngagementActivati
   }
 
   if (input.serviceLine === 'placement' && !contract.placement_fee_invoiced_at) {
-    return fail(409, 'Prepare the placement fee invoice and release the candidate to the client before activating the signed placement.');
+    return fail(409, 'Send the placement fee invoice first. Use Generate invoice on this contract; '
+      + 'once it has gone to the client, you can start the placement.');
   }
   if (input.serviceLine === 'managed_workforce' && input.managementMode !== 'kongila_managed') {
     return fail(422, 'Managed workforce engagements are operated by Kongila; confirm Kongila-managed supervision.');

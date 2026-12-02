@@ -43,10 +43,18 @@ export interface InvoicePdfData {
   /** The month or the engagement this invoice covers. */
   periodLabel?: string | null;
   reference?: string | null;
+  /** The client's purchase order number, when they gave one. */
+  poNumber?: string | null;
   lines: InvoicePdfLine[];
   subtotal: number;
+  /** Taken off the subtotal before tax. Zero or absent prints no row. */
+  discount?: number | null;
   tax: number;
+  /** What the tax is called on this invoice ("VAT 7.5%"). Defaults to "Tax". */
+  taxLabel?: string | null;
   total: number;
+  /** "Repeats monthly on the 1st", printed under the total. */
+  recurrenceLabel?: string | null;
   /**
    * When each part falls due. One entry for an ordinary invoice, several
    * where the client pays in instalments. Shown as its own block, because
@@ -191,6 +199,7 @@ export function buildInvoicePdf(data: InvoicePdfData): Buffer {
     ['Terms', data.paymentTerms || 'Net 14 days']
   ];
   if (data.periodLabel) dates.push(['Period', data.periodLabel]);
+  if (data.poNumber) dates.push(['PO number', fit(data.poNumber, 120, 9)]);
   if (data.reference) dates.push(['Reference', fit(data.reference, 120, 9)]);
 
   dates.forEach(([label, value], index) => {
@@ -266,7 +275,18 @@ export function buildInvoicePdf(data: InvoicePdfData): Buffer {
   ops.push({ kind: 'text', x: RIGHT, y, text: amount(data.subtotal, currency), size: 10, align: 'right', rgb: INK });
   y += LINE_HEIGHT;
 
-  ops.push({ kind: 'text', x: RIGHT - 230, y, text: 'Tax', size: 10, rgb: MUTED });
+  // The discount has its own row. Without it the subtotal, the tax and the
+  // total did not add up on the page whenever one was given, which is the
+  // first thing a client's accounts team checks.
+  const discount = Number(data.discount || 0);
+  if (discount > 0.004) {
+    ops.push({ kind: 'text', x: RIGHT - 230, y, text: 'Discount', size: 10, rgb: MUTED });
+    ops.push({ kind: 'text', x: RIGHT, y, text: `-${amount(discount, currency)}`, size: 10, align: 'right', rgb: INK });
+    y += LINE_HEIGHT;
+  }
+
+  const taxLabel = data.taxLabel && String(data.taxLabel).trim() ? String(data.taxLabel).trim() : 'Tax';
+  ops.push({ kind: 'text', x: RIGHT - 230, y, text: fit(taxLabel, 140, 10), size: 10, rgb: MUTED });
   ops.push({ kind: 'text', x: RIGHT, y, text: amount(data.tax, currency), size: 10, align: 'right', rgb: INK });
   y += LINE_HEIGHT + 6;
 
@@ -274,6 +294,14 @@ export function buildInvoicePdf(data: InvoicePdfData): Buffer {
   ops.push({ kind: 'text', x: RIGHT - 222, y, text: 'Total', size: 11, font: 'Helvetica-Bold', rgb: INK });
   ops.push({ kind: 'text', x: RIGHT - 8, y, text: amount(data.total, currency), size: 12, font: 'Helvetica-Bold', align: 'right', rgb: BRAND });
   y += 34;
+
+  if (data.recurrenceLabel) {
+    ops.push({
+      kind: 'text', x: RIGHT, y: y - 12, size: 9, align: 'right', rgb: MUTED,
+      text: fit(`${data.recurrenceLabel}. Each one is invoiced separately.`, 300, 9)
+    });
+    y += 10;
+  }
 
   // ── Payment schedule ──────────────────────────────────────────────────────
   //

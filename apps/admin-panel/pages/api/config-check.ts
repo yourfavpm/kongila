@@ -1,4 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
+import { getRequestUser, secretsMatch } from '@kongila/database';
 import { emailConfigurationMissing } from '@kongila/notifications';
 
 /**
@@ -72,6 +73,24 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   const emailReady = emailConfigurationMissing().length === 0;
+
+  // Who may see the detail.
+  //
+  // This answered anyone: which variables are set and how long each is, the
+  // branch, the commit and the project. Enough to fingerprint a deployment
+  // and see which features are half configured. The detail now needs a
+  // signed-in operator who can manage settings, or the CONFIG_CHECK_KEY
+  // (falling back to CRON_SECRET) in an x-config-check-key header, for when
+  // the deployment is too broken to sign in to. Everyone else gets one
+  // boolean.
+  const actor = await getRequestUser(req).catch(() => null);
+  const canManageSettings = actor?.kind === 'admin'
+    && Array.isArray(actor.permissions) && actor.permissions.includes('settings.manage');
+  const keyOk = secretsMatch(req.headers['x-config-check-key'],
+    process.env.CONFIG_CHECK_KEY || process.env.CRON_SECRET);
+  if (!canManageSettings && !keyOk) {
+    return res.status(200).json({ ok: missing.length === 0 && suspect.length === 0 });
+  }
 
   return res.status(200).json({
     // Which deployment answered. With several Vercel projects on one
