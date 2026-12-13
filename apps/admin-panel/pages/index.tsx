@@ -27,6 +27,7 @@ import {
   requestTitle, requestRoles, requestHeadcount, isMultiRoleRequest
 } from '@kongila/shared-types';
 import AssessmentWizard from '../components/AssessmentWizard';
+import DeleteAccountButton from '../components/DeleteAccountButton';
 import {
   resolveRole,
   isAdminRole,
@@ -5949,6 +5950,14 @@ export default function AdminPanel() {
                       >
                         {op.status === 'suspended' ? 'Restore' : 'Suspend'}
                       </button>
+                      <DeleteAccountButton
+                        compact
+                        userId={op.id}
+                        email={op.email}
+                        name={op.name}
+                        kind="operator"
+                        onDeleted={() => { alert(`${op.email} was deleted.`); void loadOperators(); }}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -5957,7 +5966,8 @@ export default function AdminPanel() {
           )}
 
           <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '20px' }}>
-            Accounts are suspended, never deleted: a deleted operator takes their history out of the audit log with them.
+            Suspend an operator to stop them signing in while keeping everything as it is. Delete removes the account for good;
+            the audit log keeps what they did, with their name and email removed.
           </p>
 
           {/* ── What each role may do ──────────────────────────────────────

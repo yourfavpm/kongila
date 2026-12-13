@@ -1,4 +1,5 @@
 import { apiFetch } from '../../lib/apiFetch';
+import DeleteAccountButton from '../../components/DeleteAccountButton';
 import React, { useState, useEffect } from 'react';
 import Head from 'next/head';
 import { useRouter } from 'next/router';
@@ -297,6 +298,19 @@ export default function ClientProfileView() {
                         <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>{primaryContact.phone}</div>
                       )}
                     </div>
+                    <div style={{ marginLeft: 'auto' }}>
+                      <DeleteAccountButton
+                        compact
+                        userId={String(primaryContact.userId || '')}
+                        email={String(primaryContact.email || '')}
+                        name={primaryContact.name}
+                        kind="client"
+                        onDeleted={(result: any) => {
+                          if (result?.companyRemoved) { alert('The account and its company were deleted.'); void router.push('/?tab=client-pipeline'); }
+                          else { alert('The account was deleted. The company\'s records passed to another member.'); window.location.reload(); }
+                        }}
+                      />
+                    </div>
                   </div>
                 ) : (
                   <div style={{ padding: '14px', borderRadius: '10px', background: 'var(--bg-tertiary)', color: 'var(--text-secondary)', fontSize: '13px' }}>
@@ -310,10 +324,20 @@ export default function ClientProfileView() {
                       Other members
                     </div>
                     {clientMembers.filter((m: any) => !m.isPrimaryContact).map((m: any) => (
-                      <div key={m.id} style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                        {m.name || m.email || 'Unnamed'}
-                        {m.position ? ` — ${m.position}` : ''}
-                        {m.permissionLevel ? ` (${m.permissionLevel})` : ''}
+                      <div key={m.id} style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <span style={{ flex: 1 }}>
+                          {m.name || m.email || 'Unnamed'}
+                          {m.position ? ` — ${m.position}` : ''}
+                          {m.permissionLevel ? ` (${m.permissionLevel})` : ''}
+                        </span>
+                        <DeleteAccountButton
+                          compact
+                          userId={String(m.userId || '')}
+                          email={String(m.email || '')}
+                          name={m.name}
+                          kind="client"
+                          onDeleted={() => { alert('The account was deleted.'); window.location.reload(); }}
+                        />
                       </div>
                     ))}
                   </div>

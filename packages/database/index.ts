@@ -2233,6 +2233,7 @@ export * from './uploadService';
 export { storedFileProblem } from './storagePaths';
 export { secretsMatch, bearerFrom } from './secrets';
 export { companyClientIds, clientCompanyOwns } from './clientAccess';
+export { deleteAccount } from './accountDeletion';
 
 // -- Directories --------------------------------------
 // The client and candidate reads the admin screens need, so they stop

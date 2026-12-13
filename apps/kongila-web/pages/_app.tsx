@@ -6,6 +6,7 @@ import '../styles/globals.css';
 import '../styles/brand.css';
 import '../styles/workforce-platform.css';
 import '../styles/navigation.css';
+import '../styles/about.css';
 import '../styles/auth.css';
 import '../styles/client-intake.css';
 import '../styles/talent-signup.css';

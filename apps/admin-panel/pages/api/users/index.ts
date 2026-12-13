@@ -7,7 +7,8 @@ import {
   changeOperatorRole,
   setOperatorStatus,
   resendOperatorInvite,
-  setOperatorPassword
+  setOperatorPassword,
+  deleteAccount
 } from '@kongila/database';
 
 /**
@@ -45,6 +46,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       : action === 'setStatus' ? await setOperatorStatus(actor, req.body)
       : action === 'resendInvite' ? await resendOperatorInvite(actor, req.body)
       : action === 'setPassword' ? await setOperatorPassword(actor, req.body)
+      // Any account, client and candidate included: a super admin only,
+      // checked again in the service, with the email typed back to confirm.
+      : action === 'deleteAccount' ? await deleteAccount(actor, req.body)
       : action === 'invite' || !action ? await inviteOperator(actor, req.body)
       : { ok: false, status: 400, error: `Unknown action "${action}".` };
 

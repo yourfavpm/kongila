@@ -1,4 +1,5 @@
 import { apiFetch } from '../../lib/apiFetch';
+import DeleteAccountButton from '../../components/DeleteAccountButton';
 import React, { useState, useEffect } from 'react';
 import Head from 'next/head';
 import { useRouter } from 'next/router';
@@ -190,6 +191,13 @@ export default function TalentProfileView() {
             </select>
             {savingManager && <span style={{ fontSize: '12px', color: 'var(--accent-cyan)' }}>Saving...</span>}
           </div>
+          <DeleteAccountButton
+            userId={String(talent.userId || '')}
+            email={String(talent.email || '')}
+            name={talent.name}
+            kind="talent"
+            onDeleted={() => { alert(`${talent.name || talent.email}'s account was deleted.`); void router.push(backTarget); }}
+          />
         </div>
         
         <div className="page-header" style={{ marginBottom: '32px' }}>
