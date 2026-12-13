@@ -106,14 +106,31 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 .sidebar {
-  width: 250px; /* Width: 240px - 260px */
+  width: 260px; /* Standard professional dashboard width */
   background: var(--bg-secondary);
   border-right: 1px solid var(--border-glass);
-  padding: 24px;
+  padding: 12px 16px;
   display: flex;
   flex-direction: column;
-  gap: 32px;
+  gap: 12px;
   flex-shrink: 0;
+  
+  /* Fixed to the screen */
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  z-index: 50;
+  overflow-y: auto;
+}
+
+/* Custom Sleek Scrollbar for Sidebar */
+.sidebar::-webkit-scrollbar {
+  width: 4px;
+}
+.sidebar::-webkit-scrollbar-thumb {
+  background: rgba(0,0,0,0.1);
+  border-radius: 4px;
 }
 
 .sidebar-logo {
@@ -130,7 +147,7 @@ h1, h2, h3, h4, h5, h6 {
 .sidebar-menu {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   flex-grow: 1;
 }
 
@@ -138,13 +155,13 @@ h1, h2, h3, h4, h5, h6 {
 .menu-item {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 16px;
-  border-radius: 12px;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
   color: var(--text-secondary);
   text-decoration: none;
   font-weight: 500;
-  font-size: 14px;
+  font-size: 13px;
   cursor: pointer;
   transition: var(--transition-smooth);
   border: 1px solid transparent;
@@ -174,6 +191,7 @@ h1, h2, h3, h4, h5, h6 {
   max-width: 1200px; /* Inner Content max-width 1200px */
   margin: 0 auto;
   width: 100%;
+  margin-left: 260px; /* Make space for fixed sidebar */
 }
 
 .page-header {
@@ -931,4 +949,227 @@ img { max-width: 100%; height: auto; }
 @media (max-width: 768px) {
   .hide-mobile { display: none !important; }
   .show-mobile { display: flex !important; }
+}
+
+/* ============================================================
+   ADMIN PANEL — EXTENDED MODULE STYLES
+   ============================================================ */
+
+/* 6-column stats grid variant */
+.stats-card-grid-6 {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 16px;
+  margin-bottom: 28px;
+}
+
+/* Support chat bubbles */
+.chat-bubble-support {
+  background: var(--kongila-blue);
+  color: #ffffff;
+  border-radius: 12px 12px 2px 12px;
+  padding: 10px 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  max-width: 75%;
+}
+
+.chat-bubble-user {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  border-radius: 12px 12px 12px 2px;
+  padding: 10px 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  max-width: 75%;
+}
+
+/* Remotan teal accents */
+.remotan-card {
+  border-top: 3px solid var(--accent-teal) !important;
+}
+
+.remotan-badge {
+  background: rgba(10, 191, 188, 0.1);
+  color: var(--accent-teal);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+
+/* Sidebar section label */
+.sidebar-section-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  padding: 4px 8px 6px;
+  margin-top: 4px;
+}
+
+.sidebar-section-label.remotan {
+  color: var(--accent-teal);
+  border-top: 1px solid var(--border-glass);
+  padding-top: 12px;
+  margin-top: 8px;
+}
+
+/* Priority border indicator */
+.ticket-urgent { border-left: 4px solid var(--accent-magenta) !important; }
+.ticket-high { border-left: 4px solid var(--accent-gold) !important; }
+.ticket-medium { border-left: 4px solid #3D7FFF !important; }
+.ticket-low { border-left: 4px solid var(--accent-green) !important; }
+
+/* Vetting score bar */
+.score-bar-container {
+  height: 6px;
+  background: var(--bg-tertiary);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.score-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.5s ease;
+}
+
+/* Assessment card */
+.assessment-card {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-glass);
+  border-radius: 16px;
+  padding: 20px;
+  transition: var(--transition-smooth);
+}
+.assessment-card:hover {
+  border-color: var(--accent-purple);
+  box-shadow: 0 4px 16px rgba(0, 71, 204, 0.04);
+}
+
+/* Mobile admin adjustments */
+@media (max-width: 768px) {
+  .mobile-nav-bar { display: flex !important; }
+
+  .sidebar {
+    display: none !important;
+  }
+
+  .main-content {
+    padding: 80px 16px 20px !important;
+    margin-left: 0 !important;
+  }
+
+  .stats-card-grid {
+    grid-template-columns: 1fr 1fr !important;
+  }
+
+  .stats-card-grid-6 {
+    grid-template-columns: 1fr 1fr 1fr !important;
+    gap: 10px !important;
+  }
+
+  /* Two-pane layouts collapse on mobile */
+  [style*="grid-template-columns: 1fr 1.4fr"],
+  [style*="grid-template-columns: 1fr 1.6fr"],
+  [style*="grid-template-columns: 1.2fr 2fr"],
+  [style*="grid-template-columns: 2fr 1fr"] {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+@media (max-width: 480px) {
+  .stats-card-grid-6 {
+    grid-template-columns: 1fr 1fr !important;
+  }
+
+  .stats-card-grid {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+
+/* ─── Contract documents ──────────────────────────────────────────────────────
+   A rendered contract or template, on screen. The same subset the PDF draws:
+   headings, paragraphs, lists, tables, bold and rules. Styled here rather
+   than inline so the preview in the template editor, the preview on a
+   contract and the PDF all look like one document. */
+
+.kongila-document {
+  font-family: inherit;
+}
+
+.kongila-document > *:first-child {
+  margin-top: 0;
+}
+
+.kongila-document h1 {
+  font-size: 19px;
+  font-weight: 800;
+  color: var(--kongila-blue, #0047CC);
+  margin: 0 0 14px;
+  line-height: 1.3;
+}
+
+.kongila-document h2 {
+  font-size: 15px;
+  font-weight: 800;
+  margin: 22px 0 8px;
+  line-height: 1.35;
+}
+
+.kongila-document h3 {
+  font-size: 13.5px;
+  font-weight: 700;
+  margin: 18px 0 6px;
+  line-height: 1.4;
+}
+
+.kongila-document p {
+  margin: 0 0 11px;
+}
+
+.kongila-document ul,
+.kongila-document ol {
+  margin: 0 0 12px;
+  padding-left: 22px;
+}
+
+.kongila-document li {
+  margin-bottom: 5px;
+}
+
+.kongila-document hr {
+  border: 0;
+  border-top: 1px solid #E2E8F0;
+  margin: 18px 0;
+}
+
+.kongila-document table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0 0 14px;
+  font-size: 12.5px;
+}
+
+.kongila-document th,
+.kongila-document td {
+  border: 1px solid #E2E8F0;
+  padding: 7px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.kongila-document th {
+  background: #F2F6FF;
+  font-weight: 700;
+}
+
+.kongila-document tr:nth-child(even) td {
+  background: #FAFBFD;
+}
+
+.kongila-document strong {
+  font-weight: 700;
 }
