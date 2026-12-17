@@ -22,6 +22,7 @@ export const ADMIN_ROLES = [
   'super_admin',
   'account_manager',
   'talent_manager',
+  'recruiter',
   'ops_manager',
   'finance',
   'skill_assessor'
@@ -58,10 +59,18 @@ const TAB_ACCESS: Record<AdminRole, AdminTabKey[] | 'all'> = {
     'interviews', 'offers', 'contracts', 'engagements', 'support', 'notifications'
   ],
 
-  // The talent side.
+  // The talent side, for the candidates they own.
   talent_manager: [
     'overview', 'talent-pipeline', 'vetting', 'assessments', 'matching',
     'interviews', 'engagements', 'compliance', 'support', 'notifications'
+  ],
+
+  // Sourcing. Every candidate, not only an assigned book, because the job is
+  // to find and bring in people nobody is looking after yet. No clients, no
+  // contracts, no money: a recruiter works the supply side.
+  recruiter: [
+    'overview', 'talent-pipeline', 'vetting', 'assessments', 'matching',
+    'interviews', 'compliance', 'support', 'notifications'
   ],
 
   // Runs the operation day to day. Everything except money and user admin.
@@ -100,6 +109,8 @@ const ROLE_ALIASES: Record<string, AdminRole | 'client' | 'talent'> = {
   'account manager': 'account_manager',
   talent_manager: 'talent_manager',
   'talent manager': 'talent_manager',
+  recruiter: 'recruiter',
+  sourcer: 'recruiter',
   finance: 'finance',
   finance_manager: 'finance',
   skill_assessor: 'skill_assessor',
@@ -155,6 +166,7 @@ export const ROLE_LABELS: Record<AdminRole, string> = {
   super_admin: 'Super Admin',
   account_manager: 'Account Manager',
   talent_manager: 'Talent Manager',
+  recruiter: 'Recruiter',
   ops_manager: 'Operations Manager',
   finance: 'Finance',
   skill_assessor: 'Skill Assessor'
@@ -163,7 +175,8 @@ export const ROLE_LABELS: Record<AdminRole, string> = {
 export const ROLE_DESCRIPTIONS: Record<AdminRole, string> = {
   super_admin: 'Everything, including adding and removing other operators.',
   account_manager: 'Clients, their requests, shortlists, offers and contracts.',
-  talent_manager: 'Candidates, vetting, assessments and matching.',
+  talent_manager: 'The candidates assigned to them: vetting, assessments and matching.',
+  recruiter: 'Every candidate on the platform, assigned or not. No clients, contracts or invoices.',
   ops_manager: 'Day-to-day operations. No finance and no user administration.',
   finance: 'Invoices, payouts, payroll and revenue. No candidate profiles.',
   skill_assessor: 'Marks skill assessments and enters stage scores.'
@@ -196,7 +209,21 @@ export function isAccountManagerAssignable(role: unknown): boolean {
 /** Who may be assigned as a request's talent manager. */
 export function isTalentManagerAssignable(role: unknown): boolean {
   const resolved = resolveRole(role);
-  return resolved === 'talent_manager' || resolved === 'ops_manager' || resolved === 'super_admin';
+  return resolved === 'talent_manager' || resolved === 'recruiter'
+    || resolved === 'ops_manager' || resolved === 'super_admin';
+}
+
+/**
+ * Who may be given ownership of a candidate.
+ *
+ * A recruiter finds candidates and may hand one on; a talent manager carries
+ * the book. Both can hold one, which is what lets a recruiter work an
+ * unassigned candidate through early vetting before passing them over.
+ */
+export function isTalentOwnerAssignable(role: unknown): boolean {
+  const resolved = resolveRole(role);
+  return resolved === 'talent_manager' || resolved === 'recruiter'
+    || resolved === 'ops_manager' || resolved === 'super_admin';
 }
 
 // ─── Permissions ─────────────────────────────────────────────────────────────
@@ -418,6 +445,12 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<AdminRole, string[]> = {
     'view:overview', 'view:talent-pipeline', 'view:vetting', 'view:assessments', 'view:matching',
     'view:interviews', 'view:engagements', 'view:compliance', 'view:support',
     'view:notifications',
+    'talent.vet', 'talent.assess', 'talent.manage', 'interviews.manage', 'support.manage'
+  ],
+
+  recruiter: [
+    'view:overview', 'view:talent-pipeline', 'view:vetting', 'view:assessments', 'view:matching',
+    'view:interviews', 'view:compliance', 'view:support', 'view:notifications',
     'talent.vet', 'talent.assess', 'talent.manage', 'interviews.manage', 'support.manage'
   ],
 

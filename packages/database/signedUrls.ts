@@ -15,7 +15,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 // Parsing lives in storagePaths so the write-time ownership check can share it.
-import { parseStorageUrl } from './storagePaths';
+import { parseStorageUrl } from './storagePaths.ts';
 export { parseStorageUrl };
 
 /** How long a signed URL stays valid. */

@@ -1,5 +1,11 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { getAuthenticatedUserId, getSupabaseClient } from '@kongila/database';
+import {
+  getAuthenticatedUserId,
+  getSupabaseClient,
+  checkInvitationAcceptable,
+  markInvitationAccepted
+} from '@kongila/database';
+import { resolveClientRoleOrDefault } from '@kongila/auth';
 import { verifyInvite } from '../../../lib/inviteToken';
 
 /**
@@ -58,11 +64,34 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // trusted for either.
     let inviteOrgId: string | null = null;
     let invitePermission: string | null = null;
+    let inviteId: string | null = null;
+    let invitedByUserId: string | null = null;
     if (inviteToken) {
       const result = verifyInvite(inviteToken);
       if (!result.ok) return res.status(400).json({ error: result.reason });
       inviteOrgId = result.payload.orgId;
-      invitePermission = result.payload.permissionLevel;
+      inviteId = result.payload.inviteId || null;
+
+      // The signature proves the token was not edited. It cannot prove the
+      // invitation is still wanted: one signed on Monday is just as valid on
+      // Friday to somebody who was withdrawn on Tuesday. This is the check
+      // that makes withdrawing mean something.
+      //
+      // The address is compared against the row rather than against the
+      // token, because the token is a bearer credential — forwarded to a
+      // colleague, it would otherwise let whoever opens it join the company
+      // at the access level the first person was offered.
+      const acceptable = await checkInvitationAcceptable(inviteId, email);
+      if (!acceptable.ok) {
+        return res.status(409).json({ error: acceptable.error });
+      }
+      invitedByUserId = acceptable.data?.invitedByUserId || null;
+
+      // Tokens issued before the four roles existed carry one of the three
+      // free-text strings here. resolveClientRoleOrDefault maps those, so a
+      // link already in somebody's inbox still works and still lands on a
+      // role the server can enforce.
+      invitePermission = resolveClientRoleOrDefault(result.payload.permissionLevel);
     }
 
     // ── users ────────────────────────────────────────────────────────────────
@@ -272,12 +301,24 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         organization_id: organizationId,
         position: position || (invitePermission ? 'Team Member' : 'Admin'),
         phone: phone || null,
-        permission_level: invitePermission || 'Full Access'
+        // 'admin' for whoever signs their own company up, which is what
+        // 'Full Access' meant here before the roles were real. An invited
+        // colleague gets what the invitation said and nothing wider.
+        permission_level: invitePermission || 'admin',
+        invited_by_user_id: invitedByUserId,
+        joined_at: new Date().toISOString()
       });
       if (profileError) {
         console.error('[account/provision] client_profiles insert failed:', profileError.message);
         return res.status(500).json({ error: `Could not create your profile: ${profileError.message}` });
       }
+    }
+
+    // The invitation has done its job. Marked used after the profile exists,
+    // not before: a failure between the two would otherwise burn the
+    // invitation and leave the person with no way in and nothing to resend.
+    if (inviteId) {
+      await markInvitationAccepted(inviteId, userId);
     }
 
     // ── what the caller needs to confirm the account ─────────────────────────

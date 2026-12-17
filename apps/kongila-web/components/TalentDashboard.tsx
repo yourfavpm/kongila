@@ -3,7 +3,7 @@ import { uploadFile } from '../lib/uploadFile';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/router';
 import { supabase } from '../lib/supabaseClient';
-import { formatCurrency, interviewInstant, formatForBothParties, viewerTimeZone, wallClockToUtc, countUnreadMessages, countUnreadNotifications, countUnreadByModule, TIMEZONE_OPTIONS } from '@kongila/utils';
+import { formatCurrency, interviewInstant, formatForBothParties, viewerTimeZone, wallClockToUtc, countUnreadMessages, countUnreadNotifications, countUnreadByModule, unreadNotificationIdsForSection, TIMEZONE_OPTIONS } from '@kongila/utils';
 import { GlassCard, Badge, NeonButton, KongilaLoader, promptInApp } from '@kongila/ui';
 
 /**
@@ -39,6 +39,7 @@ import TalentSettingsPanel from './TalentSettingsPanel';
 import TalentSupportPanel from './TalentSupportPanel';
 import PersonalityAssessment from './PersonalityAssessment';
 import RemoteReadinessTest, { type RemoteReadinessReport } from './RemoteReadinessTest';
+import RemoteReadinessEvidence from './RemoteReadinessEvidence';
 
 /**
  * Platform policy for what a candidate may see of their own assessment.
@@ -1800,7 +1801,11 @@ const MessagesSection = ({ messages = [], setMessages, profile }: { messages: an
   const [replyText, setReplyText] = useState('');
   const [isTyping, setIsTyping] = useState(false);
 
-  const contractorName = profile?.name || 'Chidi Anya';
+  // Not a seeded name. This renders before the profile has loaded, so a
+  // candidate opening their own portal was greeted as Chidi Anya — a name
+  // from the staging seed — until the fetch landed and replaced it. A value
+  // that is not there yet has to look like one.
+  const contractorName = profile?.name || '';
 
   const threads = [
     { id: 1, name: 'Amara Anya', role: 'Onboarding Coordinator', status: 'Online', avatar: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&q=80&w=80' },
@@ -5248,22 +5253,21 @@ const ProfileDetailSection = ({ user, profile, contracts, onUpdateProfile, onCon
             )}
           </Card>
 
-          {/* Quick Actions */}
-          <Card>
-            <h3 style={{ fontSize: '13px', fontWeight: 800, color: '#1A2340', margin: '0 0 14px 0', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Quick Actions</h3>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              {[
-                { label: 'Download Full Profile PDF', icon: '\u2b07', color: '#0047CC' },
-                { label: 'Share Profile Link', icon: '\ud83d\udd17', color: '#6366F1' },
-                { label: 'Request Profile Review', icon: '\ud83d\udc41', color: '#00A389' },
-              ].map((action) => (
-                <button key={action.label} style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '10px 14px', background: '#F8FAFC', border: '1px solid #E8EDFF', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: 600, color: '#1A2340', textAlign: 'left', width: '100%' }}>
-                  <span style={{ color: action.color }}>{action.icon}</span>
-                  {action.label}
-                </button>
-              ))}
-            </div>
-          </Card>
+
+          {/* Quick Actions was three buttons with no onClick: Download Full
+              Profile PDF, Share Profile Link, Request Profile Review. None of
+              the three features exists. There is no PDF builder, no operator
+              queue for a review request, and no public profile page anywhere in
+              pages/ for a link to point at — so every one of them was markup
+              that did nothing when pressed.
+          
+              Removed rather than wired up. A button that looks live and is not
+              costs more trust than a card that is absent, and a shareable
+              profile is a real piece of work: a public route, a token on the
+              profile, a decision about what a stranger may see of a candidate's
+              rate and contact details, and a switch the candidate controls. That
+              belongs in its own change, not behind a button added in advance of
+              it. */}
 
         </div>
       </div>
@@ -7848,6 +7852,12 @@ const VettingProgressSection = ({ profile, interviews = [], talentSkillAssessmen
               <input type="checkbox" checked={form5.quiet} onChange={e=>setForm5({...form5,quiet:e.target.checked})} />
               I have a dedicated quiet workspace.
             </label>
+            {/* The photographs operations asks for at this stage. The card
+                shows nothing to do until somebody has asked, so a candidate
+                who opens this modal early sees the connection test alone. */}
+            <div style={{borderTop:'1px solid #E2E8F0',paddingTop:'16px'}}>
+              <RemoteReadinessEvidence />
+            </div>
             {readinessSubmitError && <div role="alert" style={{ color: '#B42318', fontSize: 12 }}>{readinessSubmitError}</div>}
             <div style={{display:'flex',justifyContent:'flex-end',gap:'12px',marginTop:'8px'}}>
               <button onClick={()=>setStage5ModalOpen(false)} style={{background:'transparent',border:'none',color:'#64748B',fontWeight:700,cursor:'pointer'}}>Cancel</button>
@@ -8374,6 +8384,53 @@ export default function TalentDashboard({
 
   // Notifications and messages state
   const [notifications, setNotifications] = useState<any[]>(dashboardNotifications || []);
+
+  /**
+   * Reading a section is what reading its notifications means.
+   *
+   * The candidate portal had the same fault as the client one: nothing
+   * marked a notification read except the button on the notifications
+   * screen, so every sidebar badge counted up and never down, however much
+   * of it the person had already read.
+   *
+   * This portal uses the default module names, so no alias map is needed.
+   * The notifications screen itself is deliberately excluded: seeing a list
+   * of headlines is not reading them.
+   */
+  const clearedNotificationsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (activeSection === 'notifications') return;
+    if (!currentUser?.id) return;
+
+    const ids = unreadNotificationIdsForSection(
+      notifications,
+      activeSection,
+      undefined,
+      currentUser.id
+    );
+    if (ids.length === 0) return;
+
+    const key = `${activeSection}:${ids.join(',')}`;
+    if (clearedNotificationsRef.current.has(key)) return;
+    clearedNotificationsRef.current.add(key);
+
+    (async () => {
+      try {
+        const res = await apiFetch('/api/notifications', {
+          method: 'POST',
+          body: JSON.stringify({ notificationIds: ids })
+        });
+        if (!res.ok) throw new Error(String(res.status));
+        setNotifications(prev =>
+          prev.map((n: any) => (ids.includes(String(n.id)) ? { ...n, read: true } : n))
+        );
+      } catch {
+        // Retried on the next visit. A badge that stays up is a smaller
+        // problem than a screen that does not load.
+        clearedNotificationsRef.current.delete(key);
+      }
+    })();
+  }, [activeSection, notifications, currentUser?.id]);
   const [conversations, setConversations] = useState<any[]>([]);
   const [messages, setMessages] = useState<any[]>([]);
   const [openConversationId, setOpenConversationId] = useState<string | null>(null);

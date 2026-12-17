@@ -35,6 +35,7 @@ function ForcePasswordChange() {
   useEffect(() => {
     if (!router.isReady) return;
     if (router.pathname === '/set-password') return;
+    if (router.pathname === '/signup') return;
 
     let active = true;
 
@@ -60,8 +61,11 @@ function ProtectedAdminRoute({ children }: { children: ReactNode }) {
   const router = useRouter();
   const isAdminIndex = router.pathname === '/';
   const isPasswordActivation = router.pathname === '/set-password';
+  // Where an invited operator creates their account. Public by necessity:
+  // they have no session yet, and the invitation token is what admits them.
+  const isInvitedSignup = router.pathname === '/signup';
   const isNotFound = router.pathname === '/404';
-  const protectedRoute = !isAdminIndex && !isPasswordActivation && !isNotFound;
+  const protectedRoute = !isAdminIndex && !isPasswordActivation && !isInvitedSignup && !isNotFound;
   const [state, setState] = useState<'checking' | 'allowed' | 'error'>('checking');
   const [attempt, setAttempt] = useState(0);
 

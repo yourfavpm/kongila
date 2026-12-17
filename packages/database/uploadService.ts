@@ -73,6 +73,22 @@ export const UPLOAD_KINDS = {
       'text/plain', 'text/csv'
     ]
   },
+  /**
+   * Stage 4 evidence: four photographs of where the candidate works.
+   *
+   * The candidate's own folder, and images only — the stage asks for
+   * photographs, and allowing documents here would make it another place to
+   * put a CV. Ten megabytes covers a phone photo without needing the
+   * candidate to compress anything, which they would not do.
+   */
+  remote_readiness_evidence: {
+    bucket: 'documents',
+    folder: (actor: Actor) => `${actor.talentProfileId || actor.userId}/remote-readiness`,
+    allow: (actor: Actor) => actor.kind === 'talent',
+    maxBytes: 10 * 1024 * 1024,
+    types: ['image/png', 'image/jpeg', 'image/webp', 'image/heic']
+  },
+
   compliance_document: {
     bucket: 'compliance-documents',
     folder: () => 'templates',

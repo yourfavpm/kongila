@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { getSupabaseClient } from '@kongila/database';
+import { getSupabaseClient, checkInvitationAcceptable } from '@kongila/database';
 import { verifyInvite } from '../../../lib/inviteToken';
 
 /**
@@ -9,6 +9,13 @@ import { verifyInvite } from '../../../lib/inviteToken';
  * It reveals nothing the caller does not already hold, and a token that fails
  * the signature check returns the same message as a malformed one, so the
  * endpoint cannot be used to probe for valid organisation ids.
+ *
+ * The signature proves the token was not edited. It cannot prove the
+ * invitation is still wanted, because a token signed on Monday is just as
+ * valid on Friday to somebody who was withdrawn on Tuesday. Since invitations
+ * became rows, the row is checked too — here as well as at provisioning, so a
+ * withdrawn invitation is refused on the signup screen rather than three
+ * fields and a password later.
  */
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
@@ -30,7 +37,15 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(400).json({ error: result.reason });
   }
 
-  const { orgId, email, permissionLevel, name, jobTitle } = result.payload;
+  const { orgId, email, permissionLevel, name, jobTitle, inviteId } = result.payload;
+
+  // The row behind the token, when there is one. A token minted before
+  // invitations had rows carries no id and falls back to its own signature
+  // and expiry, which is what it was issued under.
+  const acceptable = await checkInvitationAcceptable(inviteId, email);
+  if (!acceptable.ok) {
+    return res.status(409).json({ error: acceptable.error });
+  }
 
   // The name of the company they are joining. The signup form asked an
   // invited colleague to type a company name, which provisioning then ignored
@@ -52,6 +67,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   return res.status(200).json({
-    ok: true, orgId, organizationName, email, permissionLevel, name, jobTitle
+    ok: true, orgId, organizationName, email, permissionLevel, name, jobTitle, inviteId
   });
 }

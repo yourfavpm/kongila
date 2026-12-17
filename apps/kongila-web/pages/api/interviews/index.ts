@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { getRequestUser, getSupabaseClient, scheduleInterview } from '@kongila/database';
+import { getRequestUser, getSupabaseClient, scheduleInterview, requireClientPermission } from '@kongila/database';
 import { mapInterviewStatusFromDb } from '@kongila/workflows';
 
 /**
@@ -152,6 +152,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     res.setHeader('Allow', 'GET, POST');
     return res.status(405).json({ error: 'Method not allowed' });
   }
+  // A colleague's access level on this company account. The value has been
+  // written to client_profiles since team invitations existed and read by
+  // nothing, so until now a member invited as View Only could do this.
+  // No-ops for an operator and for a candidate, who are governed elsewhere.
+  const refused = requireClientPermission(actor, 'interviews.manage');
+  if (refused) return res.status(refused.status).json({ error: refused.error });
+
 
   const result = await scheduleInterview(actor, req.body || {});
   if (!result.ok) return res.status(result.status).json({ error: result.error });

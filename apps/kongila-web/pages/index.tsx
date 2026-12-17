@@ -178,6 +178,24 @@ export default function KongilaWeb({
   const [loading, setLoading] = useState(true);
   const [sessionInitialized, setSessionInitialized] = useState(false);
   const sessionRestoreRef = useRef<((existingSession?: Session | null) => Promise<void>) | null>(null);
+  /**
+   * The account whose onboarding draft has already been loaded into the form.
+   *
+   * restoreUserFromSession seeds the wizard from the saved draft, and it runs
+   * on every session event, not only at sign-in. supabase-js re-emits
+   * SIGNED_IN when a tab regains focus and around a token refresh, so the
+   * seeding ran again while somebody was halfway through typing and replaced
+   * what was on screen with the last draft the server had — which is only
+   * ever as recent as the last time they changed step. With no draft at all
+   * it reset them to step one.
+   *
+   * That is the whole of "switching tabs clears everything" and "it resets
+   * after a couple of minutes": one fault with two triggers.
+   *
+   * The draft is for restoring a form that is not open. Once it is open, what
+   * is on screen is newer than anything stored, and nothing may overwrite it.
+   */
+  const onboardingSeededForRef = useRef<string | null>(null);
   const sessionRestoreStartedRef = useRef(false);
   // True once the first database load has come back, successfully or not.
   // Both dashboards used to render the instant the user was known, with
@@ -922,6 +940,17 @@ export default function KongilaWeb({
       setCurrentUser(restoredUser);
 
       if (!isOnboardingComplete && role === 'talent') {
+        // Only the first time, for this account. A second pass is a token
+        // refresh or a tab coming back, and the form on screen is newer than
+        // the draft on the server.
+        const alreadySeeded = onboardingSeededForRef.current === restoredUser.id;
+        onboardingSeededForRef.current = restoredUser.id;
+
+        if (alreadySeeded) {
+          setAuthView('onboarding');
+          return;
+        }
+
         // Restore draft data so user continues from where they left off
         if (draftOnboardingData) {
           // A saved currency that is not the one the country would suggest was
@@ -1025,6 +1054,19 @@ export default function KongilaWeb({
         // example, from another tab). A valid session alone is not a request
         // to leave the marketing site; only restore it after explicit intent.
         if (!sessionRestoreStartedRef.current && !currentUserRef.current) return;
+
+        // The same person, still signed in. supabase-js emits SIGNED_IN when
+        // a tab regains focus and when it refreshes a token, and neither is
+        // somebody signing in — the session is the one already resolved.
+        // Re-running restoration for it re-reads the profile, re-routes the
+        // view and re-seeds every form that restoration touches, which is
+        // work nobody asked for and, on a half-filled page, destructive.
+        if (
+          currentUserRef.current?.id
+          && String(session.user?.id || '') === String(currentUserRef.current.id)
+        ) {
+          return;
+        }
         // Defer async work so we don't call getSession while the auth lock is held.
         setTimeout(() => {
           void initSession(session);
@@ -1518,6 +1560,44 @@ export default function KongilaWeb({
       console.warn('[Onboarding] Draft save failed:', e);
     }
   };
+
+  /**
+   * Saves the onboarding draft while somebody is typing.
+   *
+   * It was saved on step change and nowhere else, so everything entered on
+   * the current step existed only in the browser. Anything that reloaded the
+   * page — a crash, a closed laptop, a phone killing a backgrounded tab —
+   * took the lot, and the person came back to a step they had already filled
+   * in and had to do it again.
+   *
+   * A second and a half after typing stops, not on every keystroke: the
+   * write goes through /api/profile/talent, and one per character would be
+   * a request per letter typed.
+   */
+  const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (authView !== 'onboarding') return;
+    if (!currentUser?.id) return;
+    // Nothing to save until the form has been seeded for this account.
+    // Without this the empty initial state is written over a real draft in
+    // the moment between the view opening and restoration finishing.
+    if (onboardingSeededForRef.current !== currentUser.id) return;
+
+    if (draftSaveTimerRef.current) clearTimeout(draftSaveTimerRef.current);
+    draftSaveTimerRef.current = setTimeout(() => {
+      draftSaveTimerRef.current = null;
+      void saveDraftOnboarding(talentWizardStep, talentOnboardingData);
+    }, 1500);
+
+    return () => {
+      if (draftSaveTimerRef.current) {
+        clearTimeout(draftSaveTimerRef.current);
+        draftSaveTimerRef.current = null;
+      }
+    };
+    // talentWizardStep is in here so a step change saves the step with the
+    // data, not the step somebody has already moved on from.
+  }, [talentOnboardingData, talentWizardStep, authView, currentUser?.id]);
 
   // The salary step opens on the currency of the country chosen in step 1.
   // It stops following the country as soon as the candidate picks a currency
@@ -2906,6 +2986,8 @@ export default function KongilaWeb({
                     <input 
                       type="email" 
                       className="form-input" 
+                      name="email"
+                      autoComplete="email"
                       value={emailInput}
                       onChange={e => setEmailInput(e.target.value)}
                       placeholder="e.g. client@vanguard.com or talent@kongila.dev"
@@ -2918,6 +3000,8 @@ export default function KongilaWeb({
                       <input 
                         type={showPassword ? "text" : "password"} 
                         className="form-input" 
+                        name="password"
+                        autoComplete="current-password"
                         value={passwordInput}
                         onChange={e => setPasswordInput(e.target.value)}
                         placeholder="••••••••"
@@ -3127,6 +3211,8 @@ export default function KongilaWeb({
                     <input 
                       type="text" 
                       className="form-input" 
+                      name="name"
+                      autoComplete="name"
                       value={talentOnboardingData.fullName}
                       onChange={e => setTalentOnboardingData({ ...talentOnboardingData, fullName: e.target.value })}
                       placeholder="Your full name"
@@ -3189,6 +3275,8 @@ export default function KongilaWeb({
                       type="text"
                       className="form-input"
                       style={{ flex: 1 }}
+                      name="phone"
+                      autoComplete="tel-national"
                       value={talentOnboardingData.phone}
                       onChange={e => setTalentOnboardingData({ ...talentOnboardingData, phone: e.target.value })}
                       placeholder="e.g. 803 929 1827"
@@ -3257,6 +3345,8 @@ export default function KongilaWeb({
                     <input
                       type="text"
                       className="form-input"
+                      name="city"
+                      autoComplete="address-level2"
                       value={talentOnboardingData.city}
                       onChange={e => setTalentOnboardingData({ ...talentOnboardingData, city: e.target.value })}
                       placeholder="e.g. Lagos"
@@ -3266,7 +3356,7 @@ export default function KongilaWeb({
 
                 <div className="form-group">
                   <label className="form-label">Date of Birth<Required /></label>
-                  <input type="date" className="form-input" value={talentOnboardingData.dateOfBirth} onChange={e => setTalentOnboardingData({ ...talentOnboardingData, dateOfBirth: e.target.value })} />
+                  <input type="date" className="form-input" name="bday" autoComplete="bday" value={talentOnboardingData.dateOfBirth} onChange={e => setTalentOnboardingData({ ...talentOnboardingData, dateOfBirth: e.target.value })} />
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }} className="form-group">
@@ -3282,7 +3372,7 @@ export default function KongilaWeb({
                   </div>
                   <div>
                     <label className="form-label">Nationality</label>
-                    <input type="text" className="form-input" value={talentOnboardingData.nationality} onChange={e => setTalentOnboardingData({ ...talentOnboardingData, nationality: e.target.value })} placeholder="e.g. Nigerian" />
+                    <input type="text" className="form-input" name="nationality" autoComplete="country-name" value={talentOnboardingData.nationality} onChange={e => setTalentOnboardingData({ ...talentOnboardingData, nationality: e.target.value })} placeholder="e.g. Nigerian" />
                   </div>
                 </div>
 
@@ -3383,6 +3473,8 @@ export default function KongilaWeb({
                   <input 
                     type="text" 
                     className="form-input" 
+                    name="jobTitle"
+                    autoComplete="organization-title"
                     value={talentOnboardingData.primaryRole}
                     onChange={e => setTalentOnboardingData({ ...talentOnboardingData, primaryRole: e.target.value })}
                     placeholder="e.g. Senior Operations Manager"

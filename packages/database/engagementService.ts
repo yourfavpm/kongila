@@ -66,7 +66,13 @@ export async function listEngagements(actor: Actor) {
   let pendingContracts: any[] = [];
   if (actor.kind === 'client' && clientIds.length) {
     const { data: contracts, error: contractsError } = await supabase.from('contracts')
-      .select('id, client_id, talent_id, service_type, role_title, rate_amount, rate_type, currency, status, start_date, offer_id, created_at')
+      // Not created_at: the contracts table has never had that column, in any
+      // environment. It was named here, selected and then never read — the
+      // row goes to the portal whole and nothing on it uses a creation time.
+      // Postgres rejects the whole query over one unknown column, so My Team
+      // answered 'column contracts.created_at does not exist' instead of
+      // listing the hires.
+      .select('id, client_id, talent_id, service_type, role_title, rate_amount, rate_type, currency, status, start_date, offer_id')
       .in('client_id', clientIds)
       .in('status', ['pending_signatures', 'client_signed', 'talent_signed', 'fully_signed', 'active']);
     if (contractsError) return fail(500, `Could not load your accepted hires: ${contractsError.message}`);

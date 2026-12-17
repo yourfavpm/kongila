@@ -12,6 +12,8 @@
  * row, so a client can only ever edit their own company.
  */
 
+import { clientPermissionsFor, resolveClientRoleOrDefault } from '@kongila/auth';
+
 import { getSupabaseClient } from './index';
 import type { RequestActor as Actor } from './scope';
 
@@ -68,6 +70,9 @@ export async function getCompany(actor: Actor): Promise<CompanyResult> {
 
   const profile = await loadOwnProfile(actor);
   if (!profile) return fail(404, 'You do not have a company profile yet.');
+  // A removed colleague's sign-in still works — the same person may hold a
+  // candidate account — and reaches nothing on the company side.
+  if (profile.removed_at) return fail(403, 'You are no longer a member of this company.');
 
   const supabase = getSupabaseClient();
   const { data: organization } = profile.organization_id
@@ -85,6 +90,9 @@ export async function getCompany(actor: Actor): Promise<CompanyResult> {
       ])
     : [{ data: null }, { data: null }];
 
+  const role = resolveClientRoleOrDefault(profile.permission_level);
+  const permissions = clientPermissionsFor(role);
+
   return {
     ok: true,
     status: 200,
@@ -95,6 +103,20 @@ export async function getCompany(actor: Actor): Promise<CompanyResult> {
         phone: profile.phone,
         permissionLevel: profile.permission_level,
         settings: profile.settings
+      },
+      // What this member may do on this account.
+      //
+      // The portal had no way to ask. It rendered every screen for every
+      // colleague and relied on the API to refuse, which it did not, and
+      // showed a bare "Your access: View Only" chip that meant nothing
+      // because nothing enforced it. This is the one call the shell makes to
+      // decide what to put in the nav.
+      access: {
+        role,
+        permissions,
+        isPrimaryContact:
+          Boolean(primaryContactUserId) && String(primaryContactUserId) === String(actor.userId),
+        isRemoved: Boolean(profile.removed_at)
       },
       organization: organization || null,
       // True for the person who signed the company up. The portal uses it to
@@ -134,6 +156,7 @@ export async function updateCompany(
 
   const profile = await loadOwnProfile(actor);
   if (!profile) return fail(404, 'You do not have a company profile yet.');
+  if (profile.removed_at) return fail(403, 'You are no longer a member of this company.');
 
   const supabase = getSupabaseClient();
 

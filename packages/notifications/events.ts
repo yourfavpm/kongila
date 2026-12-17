@@ -114,6 +114,10 @@ export type NotificationEvent =
   // these as its own notification; they are their own events here.
   | 'assessment_assigned'
   | 'assessment_marked'
+  // Stage 4 asks the candidate for four photographs of their setup. Two
+  // moments need telling: the ask itself, and a reviewer sending it back.
+  | 'remote_readiness_requested'
+  | 'remote_readiness_changes_requested'
   | 'work_simulation_assigned'
   | 'work_simulation_marked'
   | 'vetting_stage_result'
@@ -1144,6 +1148,41 @@ export function buildNotification(
         inApp: `Skill assessment marked${ctx.score ? `: ${ctx.score}` : ''}.`
       };
 
+    case 'remote_readiness_requested':
+      return {
+        module: 'vetting',
+        alsoInApp: true,
+        subject: 'Show us your remote working setup',
+        body: withAction(
+          `${hi}\n\nYou have reached the Remote Readiness stage. We need four photographs ` +
+          'of where and what you work with.\n\n' +
+          '  1. Your workspace, taken from far enough back to see the room\n' +
+          '  2. The computer you will work on, switched on\n' +
+          '  3. Your power backup — inverter, generator, UPS or power bank\n' +
+          '  4. Your router or modem, or a speed test taken where you work' +
+          (ctx.note ? `\n\nFrom the team:\n${ctx.note}` : '') +
+          '\n\nPhotographs from your phone are fine. We are checking that the setup ' +
+          'holds up over a working day, not photography.',
+          ctx, 'Upload your setup'
+        ) + `\n\n${SIGN_OFF}`,
+        inApp: 'Remote readiness evidence requested: four photos of your setup.'
+      };
+
+    case 'remote_readiness_changes_requested':
+      return {
+        module: 'vetting',
+        alsoInApp: true,
+        subject: 'We need another look at part of your setup',
+        body: withAction(
+          `${hi}\n\nThank you for sending those through. We need one or more of them again ` +
+          'before we can move you on.' +
+          (ctx.feedback ? `\n\nWhat we need:\n${ctx.feedback}` : '') +
+          '\n\nOnly the items listed need replacing; the rest are fine as they are.',
+          ctx, 'Upload again'
+        ) + `\n\n${SIGN_OFF}`,
+        inApp: 'Remote readiness: some evidence needs uploading again.'
+      };
+
     case 'work_simulation_assigned':
       return {
         module: 'vetting',
@@ -1561,6 +1600,7 @@ export const ALL_NOTIFICATION_EVENTS: NotificationEvent[] = [
   'contract_copy_rejected', 'contract_executed',
   'stage_advanced', 'application_rejected',
   'assessment_assigned', 'assessment_marked',
+  'remote_readiness_requested', 'remote_readiness_changes_requested',
   'work_simulation_assigned', 'work_simulation_marked',
   'vetting_stage_result', 'vetting_complete',
   'profile_rereview_required', 'certification_expiring',

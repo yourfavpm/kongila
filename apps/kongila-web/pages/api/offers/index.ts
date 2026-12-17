@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { getRequestUser, getSupabaseClient, complianceGate, setOfferMilestones } from '@kongila/database';
+import { getRequestUser, getSupabaseClient, complianceGate, setOfferMilestones, requireClientPermission } from '@kongila/database';
 import { hasOfferCapacity, requestedHeadcount, serviceLineOf, milestonePlanProblem } from '@kongila/workflows';
 import { requestTitle } from '@kongila/shared-types';
 
@@ -65,6 +65,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const actor = await getRequestUser(req);
   if (!actor) return res.status(401).json({ error: 'Not authenticated' });
   if (actor.kind === 'talent') return res.status(403).json({ error: 'Not authorised' });
+  // A colleague's access level on this company account. The value has been
+  // written to client_profiles since team invitations existed and read by
+  // nothing, so until now a member invited as View Only could do this.
+  // No-ops for an operator and for a candidate, who are governed elsewhere.
+  const refused = requireClientPermission(actor, 'offers.create');
+  if (refused) return res.status(refused.status).json({ error: refused.error });
+
 
   const {
     requestId,

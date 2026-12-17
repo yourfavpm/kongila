@@ -9,6 +9,26 @@ import { getRequestUser, markNotificationsRead, getSupabaseClient } from '@kongi
  * every candidate saw every user's notifications — including clients' and
  * other candidates'.
  */
+/**
+ * module_type, as the notifications screen names it.
+ *
+ * module_type is what the notification service writes. The screen's tabs and
+ * icons are keyed on these labels. Anything unrecognised is System, which is
+ * a real category with an icon rather than a blank.
+ */
+const CATEGORY_FOR_MODULE: Record<string, string> = {
+  requests: 'Requests',
+  matches: 'Matches',
+  offers: 'Matches',
+  interviews: 'Interviews',
+  contracts: 'Contracts',
+  finance: 'Billing',
+  billing: 'Billing',
+  messages: 'Messages',
+  vetting: 'System',
+  account: 'System'
+};
+
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   const actor = await getRequestUser(req);
   if (!actor) return res.status(401).json({ error: 'Not authenticated' });
@@ -31,6 +51,19 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       title: n.title,
       message: n.message,
       module: n.module_type,
+      // The notifications screen filters on `category` and picks its icon
+      // from it, and nothing here ever sent one. Every category tab —
+      // Requests, Matches, Interviews, Contracts, Billing, Messages —
+      // therefore matched nothing and came back empty, and every row fell
+      // through to the default icon. The column is module_type; the screen's
+      // vocabulary is these labels, so they are translated here rather than
+      // in the browser, where two portals would each need their own copy.
+      category: CATEGORY_FOR_MODULE[String(n.module_type || '')] || 'System',
+      // Links a notification back to the record it is about, so opening it
+      // can land on that interview or that invoice rather than on the top of
+      // the section. The column does not exist on every environment — notify
+      // retries its insert without it — so this is undefined, not missing.
+      sourceRecordId: n.source_record_id ?? null,
       read: Boolean(n.read),
       createdAt: n.created_at
     }));

@@ -188,7 +188,10 @@ import type { RequestActor as Actor } from './scope';
 // authenticate at all. isAdminRole is the same list the rest of the product
 // uses and it understands the legacy spellings, so there is now one answer
 // to the question instead of two that disagree.
-import { isAdminRole, effectivePermissions, permissionDefinition } from '@kongila/auth';
+import {
+  isAdminRole, effectivePermissions, permissionDefinition,
+  resolveClientRoleOrDefault, clientPermissionsFor
+} from '@kongila/auth';
 
 function normalizeRoleValue(role: any): string {
   return String(role || '')
@@ -312,6 +315,53 @@ export async function getRequestUser(req: { headers?: any }): Promise<Actor | nu
     }
   }
 
+  // What a client may do inside their own company's account.
+  //
+  // client_profiles.permission_level has been written since team invitations
+  // existed and read by nothing: the actor did not carry it, so no route
+  // could check it. A colleague invited as View Only could raise a request,
+  // shortlist a candidate, extend an offer and sign a contract. It is
+  // resolved here, once per request, the same way an operator's permissions
+  // are, so a route downstream checks a list it already holds.
+  //
+  // A membership that has been removed carries nothing. The sign-in still
+  // works — the person may hold a talent account on the same email — and
+  // reaches an account that shows them nothing.
+  let clientRole: string | null = null;
+  let clientPermissions: string[] = [];
+  let isPrimaryContact = false;
+  if (kind === 'client') {
+    // select('*') rather than naming the columns. removed_at arrives with
+    // 2026-12-16-client-team-rbac.sql; naming it makes Postgres reject the
+    // whole query until then, and the error is swallowed below, so every
+    // client would resolve with no permission_level read at all — which
+    // falls to 'admin'. A missing column has to read as absent here, not as
+    // a failed query.
+    const { data: cp } = await supabase
+      .from('client_profiles')
+      .select('*')
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (cp?.removed_at) {
+      organizationId = null;
+    } else {
+      clientRole = resolveClientRoleOrDefault(cp?.permission_level);
+      clientPermissions = clientPermissionsFor(clientRole);
+
+      if (organizationId) {
+        const { data: org } = await supabase
+          .from('organizations')
+          .select('primary_contact_user_id')
+          .eq('id', organizationId)
+          .maybeSingle();
+        isPrimaryContact =
+          Boolean(org?.primary_contact_user_id)
+          && String(org.primary_contact_user_id) === String(userId);
+      }
+    }
+  }
+
   return {
     userId,
     email: userRow?.email ?? authData.user.email ?? null,
@@ -319,8 +369,47 @@ export async function getRequestUser(req: { headers?: any }): Promise<Actor | nu
     kind,
     organizationId,
     talentProfileId,
-    permissions
+    permissions,
+    clientRole,
+    clientPermissions,
+    isPrimaryContact
   };
+}
+
+/**
+ * Refuses a client whose access level on their company account does not
+ * cover this action.
+ *
+ * The client-side twin of requirePermission. Same shape, so a route reads
+ * the same whichever side of the platform it serves:
+ *
+ *     const refused = requireClientPermission(actor, 'offers.create');
+ *     if (refused) return res.status(refused.status).json({ error: refused.error });
+ *
+ * Returns null for an operator: an admin acting on a client's behalf is
+ * governed by their own permissions, which requirePermission checks.
+ */
+export function requireClientPermission(
+  actor: Actor | null,
+  permission: string
+): { status: number; error: string } | null {
+  if (!actor) return { status: 401, error: 'Not authenticated' };
+  if (actor.kind !== 'client') return null;
+
+  if (!actor.organizationId) {
+    return { status: 409, error: 'You are not attached to a company yet.' };
+  }
+  if (!(actor.clientPermissions || []).includes(permission)) {
+    console.warn(
+      `[auth] client ${actor.userId} (${actor.clientRole || 'unknown'}) `
+      + `refused ${permission}`
+    );
+    return {
+      status: 403,
+      error: 'Your access level on this company account does not allow that.'
+    };
+  }
+  return null;
 }
 
 /**
@@ -2120,6 +2209,12 @@ export * from './notify';
 // at all, and only a super admin can change who has access.
 export * from './audit';
 export * from './userService';
+
+// -- Operator invitations -----------------------------
+// Inviting somebody into the admin portal. Was a Supabase generateLink,
+// which sent operators to a Supabase page because the redirect depended on
+// a dashboard setting outside this codebase.
+export * from './operatorInvitationService';
 export * from './rolePermissionsService';
 
 // -- Commercial terms ---------------------------------
@@ -2199,6 +2294,12 @@ export * from './matchService';
 // -- Company ------------------------------------------
 // A client editing their own organisation and contact details.
 export * from './companyService';
+
+// -- A client's own team ------------------------------
+// Colleagues in a client company, what each of them may do, and the
+// invitations that bring them in. The access level written at signup was
+// read by nothing until this.
+export * from './clientTeamService';
 
 // -- Reviews ------------------------------------------
 // Client reviews of a placed candidate. They were written into the

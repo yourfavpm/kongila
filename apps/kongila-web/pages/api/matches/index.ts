@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { getRequestUser, updateMatchStatus } from '@kongila/database';
+import { getRequestUser, updateMatchStatus, requireClientPermission } from '@kongila/database';
 
 /**
  * A client's decision on a candidate.
@@ -21,6 +21,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   const actor = await getRequestUser(req);
   if (!actor) return res.status(401).json({ error: 'Not authenticated' });
+  // A colleague's access level on this company account. The value has been
+  // written to client_profiles since team invitations existed and read by
+  // nothing, so until now a member invited as View Only could do this.
+  // No-ops for an operator and for a candidate, who are governed elsewhere.
+  const refused = requireClientPermission(actor, 'matches.decide');
+  if (refused) return res.status(refused.status).json({ error: refused.error });
+
 
   const body = (req.body || {}) as Record<string, any>;
   const result = await updateMatchStatus(actor, {

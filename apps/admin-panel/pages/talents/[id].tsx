@@ -6,6 +6,7 @@ import { useRouter } from 'next/router';
 import { GlassCard, KongilaLoader } from '@kongila/ui';
 import { formatCurrency, getGradeColor } from '@kongila/utils';
 import { vettingScoreState } from '@kongila/matching-engine';
+import RemoteReadinessReview from '../../components/RemoteReadinessReview';
 import { calculateTalentProfileCompletion } from '@kongila/shared-types';
 import { supabase } from '../../lib/supabaseClient';
 import {
@@ -416,6 +417,21 @@ export default function TalentProfileView() {
                   </div>
                 ))}
               </div>
+            </GlassCard>
+
+            {/* Remote Readiness evidence.
+                The four photographs operations asks for at stage 4, and the
+                marking of them. Approving records the score here; passing the
+                stage stays with the pipeline control, which checks the stages
+                against each other. */}
+            <GlassCard>
+              <h4 style={{ fontSize: '14px', fontWeight: 700, marginBottom: '16px', borderBottom: '1px solid var(--border-glass)', paddingBottom: '8px' }}>Remote Readiness Evidence</h4>
+              <RemoteReadinessReview
+                talentId={String(talent.id)}
+                talentName={talent.fullName || talent.name}
+                value={(talent as any).remoteReadiness || (talent as any).remote_readiness}
+                apiFetch={apiFetch}
+              />
             </GlassCard>
 
             {/* Work Setup & Equipment.

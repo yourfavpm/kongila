@@ -2,7 +2,7 @@ import { clientStatusView, CLIENT_JOURNEY_STEPS, clientJourneyStepPct } from '@k
 import { requestTitle, requestHeadcount } from '@kongila/shared-types';
 import { apiFetch } from '../lib/apiFetch';
 import { uploadFile } from '../lib/uploadFile';
-import { viewerTimeZone, wallClockToUtc, interviewInstant, formatForBothParties, formatInstantInZone, countUnreadMessages, countUnreadNotifications, countUnreadByModule } from '@kongila/utils';
+import { viewerTimeZone, wallClockToUtc, interviewInstant, formatForBothParties, formatInstantInZone, countUnreadMessages, countUnreadNotifications, countUnreadByModule, unreadNotificationIdsForSection } from '@kongila/utils';
 import { isOpenInterview, isConfirmedInterview, normalizeInterviewStage } from '@kongila/workflows';
 import { interviewTrail } from '../lib/interviewTrail';
 import React, { useState, useEffect } from "react";
@@ -12,6 +12,12 @@ import { supabase } from "../lib/supabaseClient";
 import SmartIntakeForm from "./SmartIntakeForm";
 import BulkRoleImport from "./BulkRoleImport";
 import MyCompanyPanel from "./MyCompanyPanel";
+import {
+  CLIENT_SECTION_PERMISSIONS,
+  CLIENT_ROLE_LABELS,
+  CLIENT_ROLE_DESCRIPTIONS,
+  type ClientRole
+} from "@kongila/auth";
 import MyRequestsPanel from "./MyRequestsPanel";
 import MatchedTalentPanel from "./MatchedTalentPanel";
 import ClientInterviewsPanel from "./ClientInterviewsPanel";
@@ -525,6 +531,53 @@ export default function ClientDashboard({
   // Scheduling State
   const [scheduleModalData, setScheduleModalData] = React.useState<{ talent: any, request: any, matchId?: string } | null>(null);
 
+  // What this colleague may open.
+  //
+  // Every section was rendered for every member of a client company. The
+  // access level chosen on the invitation went into client_profiles and was
+  // read by nothing, so a colleague invited to look at invoices got the
+  // candidate shortlists, the interview feedback and the rates as well.
+  //
+  // The permissions come from the server, which is also what enforces them.
+  // Hiding a nav item is a courtesy; the API refusing the call is the
+  // control. Until the fetch answers, `null` means "not known yet" and the
+  // nav shows everything, because blanking it on arrival and filling it in a
+  // moment later reads as a broken account.
+  const [clientAccess, setClientAccess] = useState<
+    { role: ClientRole; permissions: string[]; isPrimaryContact: boolean } | null
+  >(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await apiFetch('/api/company');
+        if (!res.ok) return;
+        const body = await res.json().catch(() => ({}));
+        if (!cancelled && body?.access) setClientAccess(body.access);
+      } catch {
+        // Leave it unknown. The routes still refuse what they should.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [currentUser?.id]);
+
+  const mayOpen = React.useCallback(
+    (section: string) => {
+      if (!clientAccess) return true;
+      const required = (CLIENT_SECTION_PERMISSIONS as Record<string, string>)[section];
+      if (!required) return true;
+      return clientAccess.permissions.includes(required);
+    },
+    [clientAccess]
+  );
+
+  const visibleNavItems = React.useMemo(
+    () => NAV_ITEMS.filter(item => mayOpen(item.id)),
+    [mayOpen]
+  );
+
+
   const routeSection = Array.isArray(router.query.section) ? router.query.section[0] : router.query.section;
   const initialSection = router.query.portal === 'client' && CLIENT_SECTIONS.includes(routeSection as ClientSection) ? routeSection as ClientSection : 'dashboard';
   const [activeSection, setActiveSectionState] = useState<ClientSection>(initialSection);
@@ -532,6 +585,63 @@ export default function ClientDashboard({
     setActiveSectionState(section);
     void router.push({ pathname: '/', query: { portal: 'client', section } }, undefined, { shallow: true, scroll: false });
   };
+
+  /**
+   * Reading a section is what reading its notifications means.
+   *
+   * Nothing marked a notification read except the button on the
+   * notifications screen, so a badge only ever counted up. Seventeen beside
+   * Interviews after reading every one of them was the badge working as
+   * built — it was counting notifications nobody had any way to clear
+   * short of the catch-all button on another screen entirely.
+   *
+   * Opening a section now clears what that section is answerable for, and
+   * nothing else. The notifications screen is deliberately not in this:
+   * seeing a list of headlines is not reading them, and it has its own
+   * button for the person who wants the lot gone.
+   */
+  const clearedSectionsRef = React.useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (activeSection === 'notifications') return;
+    if (!currentUser?.id) return;
+
+    const ids = unreadNotificationIdsForSection(
+      notifications,
+      activeSection,
+      CLIENT_NOTIFICATION_SECTIONS,
+      currentUser.id
+    );
+    if (ids.length === 0) return;
+
+    // One request per batch. Without this guard the local update re-runs the
+    // effect, the ids are already read, and it settles — but a slow round
+    // trip would fire a second call for the same ids in the meantime.
+    const key = `${activeSection}:${ids.join(',')}`;
+    if (clearedSectionsRef.current.has(key)) return;
+    clearedSectionsRef.current.add(key);
+
+    (async () => {
+      try {
+        // Through the server, which scopes the update to the caller.
+        const res = await apiFetch('/api/notifications', {
+          method: 'POST',
+          body: JSON.stringify({ notificationIds: ids })
+        });
+        if (!res.ok) throw new Error(String(res.status));
+        // Locally too, so the badge goes down now rather than at the next
+        // poll thirty seconds later.
+        if (setNotifications) {
+          setNotifications(
+            notifications.map((n: any) => (ids.includes(String(n.id)) ? { ...n, read: true } : n))
+          );
+        }
+      } catch {
+        // A badge that stays up is a small thing next to a screen that
+        // breaks. Let it be retried on the next visit.
+        clearedSectionsRef.current.delete(key);
+      }
+    })();
+  }, [activeSection, notifications, currentUser?.id, setNotifications]);
 
   useEffect(() => {
     if (!router.isReady) return;
@@ -5881,7 +5991,9 @@ export default function ClientDashboard({
           </label>
           <input
             type="email"
-            defaultValue={currentUser?.email || "alex.mercer@thorne.io"}
+            // Was a seeded address, shown as the company's billing email
+            // until the account resolved.
+            defaultValue={currentUser?.email || ""}
             style={{
               width: "100%",
               height: "40px",
@@ -5926,6 +6038,34 @@ export default function ClientDashboard({
 
   const renderSection = () => {
     const profile = clientProfiles?.find((cp: any) => cp.userId === currentUser?.id);
+
+    // A section reached by typing its name into the address bar, or by a
+    // link in an email sent before someone's access changed. The nav does
+    // not offer it; this is what happens when it is asked for anyway.
+    if (!mayOpen(activeSection)) {
+      return (
+        <div style={{ padding: "48px 32px", maxWidth: 560, margin: "0 auto", textAlign: "center" }}>
+          <div style={{ fontSize: 18, fontWeight: 700, color: "#0F172A", marginBottom: 10 }}>
+            This part of the account is not open to you
+          </div>
+          <div style={{ fontSize: 14, color: "#64748B", lineHeight: 1.7, marginBottom: 20 }}>
+            You are {CLIENT_ROLE_LABELS[(clientAccess?.role || "viewer") as ClientRole]} on this
+            company account. {CLIENT_ROLE_DESCRIPTIONS[(clientAccess?.role || "viewer") as ClientRole]}
+            {" "}Your access is set by the company&rsquo;s primary contact, not by Kongila.
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveSection("dashboard")}
+            style={{
+              padding: "10px 20px", borderRadius: 8, border: "1px solid #CBD5E1",
+              background: "#FFF", cursor: "pointer", fontWeight: 600, fontSize: 14
+            }}
+          >
+            Back to overview
+          </button>
+        </div>
+      );
+    }
 
     switch (activeSection) {
       case 'dashboard':      return renderDashboard();
@@ -6293,7 +6433,7 @@ export default function ClientDashboard({
                 flex: 1,
               }}
             >
-              {NAV_ITEMS.map((item) => {
+              {visibleNavItems.map((item) => {
                 const isActive = activeSection === item.id;
                 const badgeCount =
                   item.id === "messaging"
@@ -6444,7 +6584,7 @@ export default function ClientDashboard({
             flex: 1,
           }}
         >
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const isActive = activeSection === item.id;
             const badgeCount =
               item.id === "messaging"

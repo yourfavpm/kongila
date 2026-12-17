@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { getRequestUser, getContractUploads, submitSignedContract } from '@kongila/database';
+import { getRequestUser, getContractUploads, submitSignedContract, requireClientPermission } from '@kongila/database';
 
 /**
  * A party's own contract: reading it, and returning it signed.
@@ -24,6 +24,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   if (req.method === 'POST') {
     const body = (req.body || {}) as Record<string, any>;
+    // A colleague's access level on this company account. The value has been
+    // written to client_profiles since team invitations existed and read by
+    // nothing, so until now a member invited as View Only could do this.
+    // No-ops for an operator and for a candidate, who are governed elsewhere.
+    const refused = requireClientPermission(actor, 'contracts.sign');
+    if (refused) return res.status(refused.status).json({ error: refused.error });
+
     const result = await submitSignedContract(actor, {
       contractId: String(body.contractId || ''),
       fileUrl: String(body.fileUrl || ''),

@@ -57,3 +57,10 @@ export function getMockUserSession(role: UserRole): User {
 // ─── Roles ───────────────────────────────────────────────
 // The six roles and what each can see. Covered by roles.test.ts.
 export * from './roles';
+
+// ─── Client workspace roles ──────────────────────────────────────────────
+// What a client's own colleagues may do. Covered by clientRoles.test.ts and
+// teamInvitations.test.ts. No node built-ins in either, so a React component
+// can import the labels and the portal can hide what a role cannot open.
+export * from './clientRoles';
+export * from './teamInvitations';
