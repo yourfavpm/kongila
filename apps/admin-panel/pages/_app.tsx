@@ -1,5 +1,5 @@
 import type { AppProps } from 'next/app';
-import { useEffect, useState, type ReactNode } from 'react';
+import React, { useEffect, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/router';
 import '../styles/globals.css';
 import '../../../packages/ui/dashboard-theme.css';
@@ -69,6 +69,27 @@ function ProtectedAdminRoute({ children }: { children: ReactNode }) {
   const [state, setState] = useState<'checking' | 'allowed' | 'error'>('checking');
   const [attempt, setAttempt] = useState(0);
 
+  /**
+   * Nothing on screen for the first moment of the check.
+   *
+   * The guard used to paint a full-screen dark slab reading "Verifying admin
+   * access…" the instant any protected route mounted. The check is a session
+   * read and one call to /api/session, which normally finishes in well under
+   * a second, so what people actually saw was a black flash in a light
+   * dashboard, followed by the page's own loader. Two loading states for one
+   * navigation, and the first one looked like an error.
+   *
+   * Showing nothing for 600ms removes the flash entirely on a normal check.
+   * A check that genuinely takes longer still gets a message, because a
+   * blank screen with no explanation is worse than a slow one with.
+   */
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (state !== 'checking') { setSlow(false); return; }
+    const timer = setTimeout(() => setSlow(true), 600);
+    return () => clearTimeout(timer);
+  }, [state, attempt]);
+
   useEffect(() => {
     if (!router.isReady) return;
     if (!protectedRoute) {
@@ -118,14 +139,68 @@ function ProtectedAdminRoute({ children }: { children: ReactNode }) {
   }, [router.isReady, router.pathname, router.asPath, protectedRoute, attempt, router]);
 
   if (!protectedRoute || state === 'allowed') return <>{children}</>;
-  return (
-    <div role={state === 'error' ? 'alert' : 'status'} aria-live="polite" style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: '#0B0F19', color: '#fff', fontFamily: 'sans-serif' }}>
-      {state === 'error' ? (
-        <div style={{ textAlign: 'center', padding: 24 }}>
-          <p>We couldn’t verify access to this admin page.</p>
-          <button type="button" onClick={() => setAttempt(value => value + 1)}>Try again</button>
+
+  if (state === 'error') {
+    return (
+      <div role="alert" aria-live="polite" style={shell}>
+        <div style={{ textAlign: 'center', padding: 24, maxWidth: 420 }}>
+          <p style={{ margin: '0 0 6px', fontSize: 16, fontWeight: 700, color: '#14213D' }}>
+            We couldn&rsquo;t verify access to this page
+          </p>
+          <p style={{ margin: '0 0 18px', fontSize: 13.5, lineHeight: 1.65, color: '#64748B' }}>
+            Your connection may have dropped, or your session may have ended while this page was open.
+          </p>
+          <button
+            type="button"
+            onClick={() => setAttempt(value => value + 1)}
+            style={{
+              background: '#1455C0', color: '#fff', border: 'none', padding: '10px 20px',
+              borderRadius: 8, fontSize: 14, fontWeight: 600, cursor: 'pointer'
+            }}
+          >
+            Try again
+          </button>
         </div>
-      ) : 'Verifying admin access…'}
+      </div>
+    );
+  }
+
+  // The normal case: a check that finishes before anyone sees anything.
+  if (!slow) return <div style={shell} aria-hidden="true" />;
+
+  return (
+    <div role="status" aria-live="polite" style={shell}>
+      <div style={{ textAlign: 'center' }}>
+        <span style={spinner} aria-hidden="true" />
+        <p style={{ margin: '14px 0 0', fontSize: 13.5, color: '#64748B' }}>
+          Checking your access&hellip;
+        </p>
+      </div>
+      <style>{'@keyframes kongila-spin { to { transform: rotate(360deg); } }'}</style>
     </div>
   );
 }
+
+/**
+ * The same background the dashboard uses.
+ *
+ * The old guard painted #0B0F19, which is nothing like the admin panel, so
+ * the half-second before a page loaded read as a crash rather than a wait.
+ */
+const shell: React.CSSProperties = {
+  minHeight: '100vh',
+  display: 'grid',
+  placeItems: 'center',
+  background: '#F8FAFC',
+  fontFamily: 'inherit'
+};
+
+const spinner: React.CSSProperties = {
+  display: 'inline-block',
+  width: 26,
+  height: 26,
+  border: '2.5px solid #E2E8F0',
+  borderTopColor: '#1455C0',
+  borderRadius: '50%',
+  animation: 'kongila-spin 0.7s linear infinite'
+};

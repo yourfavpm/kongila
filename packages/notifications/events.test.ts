@@ -313,3 +313,40 @@ test('every step of an interview has its own notice, addressed to the right read
     );
   }
 });
+
+test('the client hears about every decision Kongila makes on their offer', () => {
+  // Three of these are things the client has to act on and the fourth is the
+  // one they have been waiting for. All four used to happen in silence.
+  for (const event of [
+    'offer_approved_by_kongila',
+    'offer_revision_requested',
+    'offer_rejected_by_kongila',
+    'offer_sent_to_talent'
+  ] as const) {
+    const built = buildNotification(event, { roleTitle: 'Backend Engineer', talentName: 'Dayo Adeyemi' });
+    assert.equal(built.module, 'offers');
+    assert.ok(built.subject.length > 0);
+    assert.ok(built.inApp && built.inApp.length > 0);
+  }
+});
+
+test('an approval tells the client the candidate does not have it yet', () => {
+  // The gap between approval and dispatch is exactly where a client assumes
+  // the candidate has been told. The wording has to close it.
+  const built = buildNotification('offer_approved_by_kongila', { roleTitle: 'Backend Engineer' });
+  assert.match(built.body, /not gone to the candidate yet/i);
+});
+
+test('a revision request carries the reason, because that is the whole message', () => {
+  const built = buildNotification('offer_revision_requested', {
+    roleTitle: 'Backend Engineer',
+    reason: 'The start date falls inside the notice period.'
+  });
+  assert.match(built.body, /notice period/);
+});
+
+test('a withdrawal is addressed to the candidate who was holding the offer', () => {
+  const built = buildNotification('offer_withdrawn', { roleTitle: 'Backend Engineer' });
+  assert.equal(built.module, 'offers');
+  assert.match(built.body, /withdrawn/i);
+});

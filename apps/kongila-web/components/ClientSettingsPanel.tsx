@@ -1,12 +1,18 @@
-import React, { useState } from 'react';
-import { GlassCard as Card, NeonButton as Button } from '@kongila/ui';
-import { Contract, ClientSettings, PaymentMethod } from '@kongila/shared-types';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ClientSettings, Contract } from '@kongila/shared-types';
+import { TIMEZONE_OPTIONS } from '@kongila/utils';
+import SettingsSecurityPanel from './SettingsSecurityPanel';
+import { apiFetch } from '../lib/apiFetch';
 
+type SettingsTab = 'account' | 'security' | 'notifications' | 'preferences' | 'billing' | 'privacy';
 interface ClientSettingsPanelProps {
   currentUser: any;
   clientProfile: any;
+  organization?: any;
   contracts: Contract[];
-  onSaveSettings: (settings: ClientSettings) => void;
+  onSaveSettings: (settings: ClientSettings & Record<string, any>) => Promise<void>;
+  onSaveProfile?: (changes: { profile?: Record<string, any>; organization?: Record<string, any> }) => Promise<void>;
+  onOpenBilling?: () => void;
 }
 
 const DEFAULT_SETTINGS: ClientSettings = {
@@ -16,207 +22,103 @@ const DEFAULT_SETTINGS: ClientSettings = {
   },
   paymentMethods: []
 };
+const CLIENT_CATEGORIES: Array<{ key: keyof ClientSettings['notifications']['email']; label: string }> = [
+  { key: 'Requests', label: 'Hiring requests' }, { key: 'Matches', label: 'Talent matches' }, { key: 'Interviews', label: 'Interviews' },
+  { key: 'Contracts', label: 'Contracts and agreements' }, { key: 'Billing', label: 'Billing and invoices' }, { key: 'Messages', label: 'Messages' }, { key: 'Marketing', label: 'Product announcements' }
+];
 
-export default function ClientSettingsPanel({ currentUser, clientProfile, contracts, onSaveSettings }: ClientSettingsPanelProps) {
-  const initialSettings = clientProfile?.settings || DEFAULT_SETTINGS;
-  const [settings, setSettings] = useState<ClientSettings>(initialSettings);
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [paymentFormOpen, setPaymentFormOpen] = useState(false);
+export default function ClientSettingsPanel({ currentUser, clientProfile, organization, onSaveSettings, onSaveProfile, onOpenBilling }: ClientSettingsPanelProps) {
+  const [tab, setTab] = useState<SettingsTab>('account');
+  const [settings, setSettings] = useState<ClientSettings & Record<string, any>>(() => mergeClientSettings(clientProfile?.settings));
+  const [profileDraft, setProfileDraft] = useState({ position: clientProfile?.position || '', phone: clientProfile?.phone || '' });
+  const [companyDraft, setCompanyDraft] = useState({ name: organization?.name || '', industry: organization?.industry || '', website: organization?.website || '', country: organization?.country || '', company_size: organization?.companySize || organization?.company_size || '' });
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteSent, setDeleteSent] = useState(false);
+  const canManageCompany = !['View Only', 'Billing Only'].includes(clientProfile?.permissionLevel || clientProfile?.permission_level || 'Full Access');
+  const hasProfileChanges = profileDraft.position !== (clientProfile?.position || '') || profileDraft.phone !== (clientProfile?.phone || '');
+  const hasCompanyChanges = companyDraft.name !== (organization?.name || '') || companyDraft.industry !== (organization?.industry || '') || companyDraft.website !== (organization?.website || '') || companyDraft.country !== (organization?.country || '') || String(companyDraft.company_size) !== String(organization?.companySize || organization?.company_size || '');
+  const tabs = useMemo(() => [
+    { key: 'account' as const, label: 'Account & company', icon: '◫' }, { key: 'security' as const, label: 'Security', icon: '⌑' },
+    { key: 'notifications' as const, label: 'Notifications', icon: '◉' }, { key: 'preferences' as const, label: 'Preferences', icon: '◷' },
+    { key: 'billing' as const, label: 'Billing', icon: '▤' }, { key: 'privacy' as const, label: 'Privacy & data', icon: '◇' }
+  ], []);
 
-  const handleToggle = (channel: 'email' | 'whatsapp', category: string) => {
-    // Enforce mandatory minimums for Billing
-    if (category === 'Billing' && channel === 'email' && settings.notifications.email.Billing) {
-      alert("Email notifications for Billing are mandatory to ensure you receive overdue invoices and receipts.");
-      return;
-    }
+  useEffect(() => {
+    setSettings(mergeClientSettings(clientProfile?.settings));
+    setProfileDraft({ position: clientProfile?.position || '', phone: clientProfile?.phone || '' });
+    setCompanyDraft({ name: organization?.name || '', industry: organization?.industry || '', website: organization?.website || '', country: organization?.country || '', company_size: organization?.companySize || organization?.company_size || '' });
+  }, [clientProfile, organization]);
 
-    setSettings(prev => ({
-      ...prev,
-      notifications: {
-        ...prev.notifications,
-        [channel]: {
-          ...(prev.notifications[channel as keyof typeof prev.notifications] as any),
-          [category]: !(prev.notifications[channel as keyof typeof prev.notifications] as any)[category]
-        }
+  const saveSettings = async (next: ClientSettings & Record<string, any>) => {
+    if (saving) return;
+    setSaving(true); setFeedback(null);
+    try { await onSaveSettings(next); setSettings(next); setFeedback({ tone: 'success', text: 'Your preferences were saved.' }); }
+    catch { setFeedback({ tone: 'error', text: 'Your preferences could not be saved. Your previous settings are still in place.' }); }
+    finally { setSaving(false); }
+  };
+
+  const saveAccount = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!onSaveProfile || saving) return;
+    setSaving(true); setFeedback(null);
+    try {
+      const changes: { profile?: Record<string, any>; organization?: Record<string, any> } = {};
+      if (hasProfileChanges) changes.profile = profileDraft;
+      if (hasCompanyChanges) {
+        if (!canManageCompany) throw new Error('Your account does not have permission to update company details.');
+        changes.organization = companyDraft;
       }
-    }));
+      await onSaveProfile(changes);
+      setFeedback({ tone: 'success', text: 'Your account information was saved.' });
+    } catch (error: any) { setFeedback({ tone: 'error', text: error?.message || 'Your information could not be saved. Please retry.' }); }
+    finally { setSaving(false); }
   };
 
-  const saveSettings = () => {
-    onSaveSettings(settings);
-    alert('Settings saved successfully.');
+  const saveTimezone = (timezone: string) => void saveSettings({ ...settings, preferences: { ...(settings.preferences || {}), timezone } });
+  const submitClosureRequest = async (event: React.FormEvent) => {
+    event.preventDefault(); if (!deleteReason.trim() || deleteBusy) return;
+    setDeleteBusy(true); setFeedback(null);
+    try {
+      const response = await apiFetch('/api/support', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ category: 'Account Access', subject: 'Account closure request', description: deleteReason.trim() }) });
+      if (!response.ok) throw new Error('The request could not be submitted. Please try again or contact support.');
+      setDeleteSent(true); setDeleteReason(''); setFeedback({ tone: 'success', text: 'Your account closure request was sent to support for review.' });
+    } catch (error: any) { setFeedback({ tone: 'error', text: error?.message || 'The request could not be submitted.' }); }
+    finally { setDeleteBusy(false); }
   };
 
-  const handleAddPaymentMethod = (e: React.FormEvent) => {
-    e.preventDefault();
-    const newMethod: PaymentMethod = {
-      id: `pm_${Date.now()}`,
-      type: 'card',
-      last4: Math.floor(1000 + Math.random() * 9000).toString(),
-      brand: ['Visa', 'Mastercard', 'Amex'][Math.floor(Math.random() * 3)],
-      expiryMonth: '12',
-      expiryYear: '28',
-      isDefault: settings.paymentMethods.length === 0,
-      addedAt: new Date().toISOString()
-    };
-    setSettings(prev => ({ ...prev, paymentMethods: [...prev.paymentMethods, newMethod] }));
-    setPaymentFormOpen(false);
-  };
-
-  const handleSetDefaultMethod = (id: string) => {
-    setSettings(prev => ({
-      ...prev,
-      paymentMethods: prev.paymentMethods.map(pm => ({ ...pm, isDefault: pm.id === id }))
-    }));
-  };
-
-  const handleRemoveMethod = (id: string) => {
-    setSettings(prev => ({
-      ...prev,
-      paymentMethods: prev.paymentMethods.filter(pm => pm.id !== id)
-    }));
-  };
-
-  const requestAccountClosure = () => {
-    const hasActiveContracts = contracts.some(c => c.status === 'active');
-    if (hasActiveContracts) {
-      alert("Account Closure Blocked: You have active contracts. Please resolve (complete or terminate) all active engagements before requesting account closure.");
-      return;
-    }
-    alert("Account closure request submitted to Super Admin and Account Manager.");
-    setShowDeleteConfirm(false);
-  };
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px', paddingBottom: '40px' }}>
-      
-      {/* 1. Security Settings */}
-      <Card style={{ padding: '24px' }}>
-        <h3 style={{ fontSize: '18px', fontWeight: 600, color: '#0F172A', marginBottom: '16px' }}>Security & Authentication</h3>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px', background: '#F8FAFC', borderRadius: '8px', marginBottom: '12px' }}>
-          <div>
-            <h4 style={{ fontSize: '14px', fontWeight: 600, color: '#1E293B', margin: '0 0 4px 0' }}>Password</h4>
-            <p style={{ fontSize: '13px', color: '#64748B', margin: 0 }}>Last changed 3 months ago</p>
-          </div>
-          <button style={{ padding: '8px 16px', fontSize: '13px', fontWeight: 600, color: '#0F172A', border: '1px solid #E2E8F0', borderRadius: '6px', background: 'white', cursor: 'pointer' }}>Change Password</button>
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px', background: '#F8FAFC', borderRadius: '8px' }}>
-          <div>
-            <h4 style={{ fontSize: '14px', fontWeight: 600, color: '#1E293B', margin: '0 0 4px 0' }}>Multi-Factor Authentication (MFA)</h4>
-            <p style={{ fontSize: '13px', color: '#64748B', margin: 0 }}>Enhance security with an authenticator app or SMS.</p>
-          </div>
-          <button style={{ padding: '8px 16px', fontSize: '13px', fontWeight: 600, color: '#2563EB', border: 'none', borderRadius: '6px', background: '#EFF6FF', cursor: 'pointer' }}>Enable MFA</button>
-        </div>
-      </Card>
-
-      {/* 2. Notification Preferences */}
-      <Card style={{ padding: '24px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-          <h3 style={{ fontSize: '18px', fontWeight: 600, color: '#0F172A', margin: 0 }}>Notification Preferences</h3>
-          <button onClick={saveSettings} style={{ padding: '8px 16px', fontSize: '13px', fontWeight: 600, color: '#FFF', border: 'none', borderRadius: '6px', background: '#0F172A', cursor: 'pointer' }}>Save Preferences</button>
-        </div>
-        <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
-          <thead>
-            <tr style={{ borderBottom: '1px solid #E2E8F0' }}>
-              <th style={{ padding: '12px 0', fontSize: '13px', color: '#64748B', fontWeight: 600 }}>Category</th>
-              <th style={{ padding: '12px 0', fontSize: '13px', color: '#64748B', fontWeight: 600 }}>Email</th>
-              <th style={{ padding: '12px 0', fontSize: '13px', color: '#64748B', fontWeight: 600 }}>WhatsApp</th>
-            </tr>
-          </thead>
-          <tbody>
-            {Object.keys(DEFAULT_SETTINGS.notifications.email).map((category) => (
-              <tr key={category} style={{ borderBottom: '1px solid #F1F5F9' }}>
-                <td style={{ padding: '16px 0', fontSize: '14px', color: '#1E293B', fontWeight: 500 }}>{category}</td>
-                <td style={{ padding: '16px 0' }}>
-                  <input type="checkbox" 
-                    checked={(settings.notifications.email as any)[category]} 
-                    onChange={() => handleToggle('email', category)}
-                    style={{ width: '16px', height: '16px', cursor: 'pointer' }}
-                  />
-                </td>
-                <td style={{ padding: '16px 0' }}>
-                  <input type="checkbox" 
-                    checked={(settings.notifications.whatsapp as any)[category]} 
-                    onChange={() => handleToggle('whatsapp', category)}
-                    style={{ width: '16px', height: '16px', cursor: 'pointer' }}
-                  />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </Card>
-
-      {/* 3. Payment Methods */}
-      <Card style={{ padding: '24px' }}>
-        <h3 style={{ fontSize: '18px', fontWeight: 600, color: '#0F172A', marginBottom: '16px' }}>Default Payment Method</h3>
-        <p style={{ fontSize: '13px', color: '#64748B', marginBottom: '24px' }}>Securely manage your saved payment methods for rapid invoice processing.</p>
-        
-        {settings.paymentMethods.length > 0 && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '24px' }}>
-            {settings.paymentMethods.map(pm => (
-              <div key={pm.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px', background: pm.isDefault ? '#EFF6FF' : '#F8FAFC', border: pm.isDefault ? '1px solid #BFDBFE' : '1px solid transparent', borderRadius: '8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-                  <div style={{ width: '48px', height: '32px', background: '#FFF', border: '1px solid #E2E8F0', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '12px', color: '#0F172A' }}>
-                    {pm.brand}
-                  </div>
-                  <div>
-                    <h4 style={{ fontSize: '14px', fontWeight: 600, color: '#1E293B', margin: '0 0 4px 0' }}>•••• •••• •••• {pm.last4}</h4>
-                    <p style={{ fontSize: '13px', color: '#64748B', margin: 0 }}>Expires {pm.expiryMonth}/{pm.expiryYear}</p>
-                  </div>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                  {pm.isDefault ? (
-                    <span style={{ fontSize: '12px', fontWeight: 600, color: '#2563EB', background: '#DBEAFE', padding: '4px 8px', borderRadius: '4px' }}>Default</span>
-                  ) : (
-                    <button onClick={() => handleSetDefaultMethod(pm.id)} style={{ fontSize: '13px', color: '#64748B', background: 'none', border: 'none', cursor: 'pointer', textDecoration: 'underline' }}>Set Default</button>
-                  )}
-                  <button onClick={() => handleRemoveMethod(pm.id)} style={{ fontSize: '13px', color: '#EF4444', background: 'none', border: 'none', cursor: 'pointer' }}>Remove</button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {!paymentFormOpen ? (
-          <button onClick={() => setPaymentFormOpen(true)} style={{ padding: '10px 20px', fontSize: '13px', fontWeight: 600, color: '#0F172A', border: '1px solid #E2E8F0', borderRadius: '6px', background: 'white', cursor: 'pointer' }}>+ Add Payment Method</button>
-        ) : (
-          <div style={{ background: '#F8FAFC', padding: '24px', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
-            <h4 style={{ fontSize: '14px', fontWeight: 600, color: '#0F172A', marginBottom: '16px' }}>Add Card Details (PCI-Compliant Elements)</h4>
-            <form onSubmit={handleAddPaymentMethod} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <input type="text" placeholder="Cardholder Name" required style={{ width: '100%', height: '40px', padding: '0 12px', borderRadius: '6px', border: '1px solid #CBD5E1' }} />
-              <div style={{ display: 'flex', gap: '12px' }}>
-                <input type="text" placeholder="Card Number" required style={{ flex: 1, height: '40px', padding: '0 12px', borderRadius: '6px', border: '1px solid #CBD5E1' }} />
-                <input type="text" placeholder="MM/YY" required style={{ width: '80px', height: '40px', padding: '0 12px', borderRadius: '6px', border: '1px solid #CBD5E1' }} />
-                <input type="text" placeholder="CVC" required style={{ width: '80px', height: '40px', padding: '0 12px', borderRadius: '6px', border: '1px solid #CBD5E1' }} />
-              </div>
-              <div style={{ display: 'flex', gap: '12px', marginTop: '8px' }}>
-                <button type="button" onClick={() => setPaymentFormOpen(false)} style={{ flex: 1, padding: '10px 0', fontSize: '13px', fontWeight: 600, color: '#64748B', border: '1px solid #E2E8F0', borderRadius: '6px', background: 'white', cursor: 'pointer' }}>Cancel</button>
-                <button type="submit" style={{ flex: 1, padding: '10px 0', fontSize: '13px', fontWeight: 600, color: '#FFF', border: 'none', borderRadius: '6px', background: '#2563EB', cursor: 'pointer' }}>Save Card</button>
-              </div>
-            </form>
-          </div>
-        )}
-      </Card>
-
-      {/* 4. Account Deletion */}
-      <Card style={{ padding: '24px', border: '1px solid #FCA5A5' }}>
-        <h3 style={{ fontSize: '18px', fontWeight: 600, color: '#EF4444', marginBottom: '8px' }}>Danger Zone: Account Closure</h3>
-        <p style={{ fontSize: '13px', color: '#64748B', marginBottom: '20px' }}>Requesting account closure will initiate a compliance review. Accounts with active contracts cannot be closed.</p>
-        
-        {!showDeleteConfirm ? (
-          <button onClick={() => setShowDeleteConfirm(true)} style={{ padding: '8px 16px', fontSize: '13px', fontWeight: 600, color: '#EF4444', border: '1px solid #FECACA', borderRadius: '6px', background: '#FEF2F2', cursor: 'pointer' }}>Request Account Closure</button>
-        ) : (
-          <div style={{ background: '#FEF2F2', padding: '16px', borderRadius: '8px', border: '1px solid #FECACA', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: '13px', color: '#991B1B', fontWeight: 500 }}>Are you sure you want to request closure?</span>
-            <div style={{ display: 'flex', gap: '12px' }}>
-              <button onClick={() => setShowDeleteConfirm(false)} style={{ padding: '6px 12px', fontSize: '13px', color: '#64748B', background: 'none', border: 'none', cursor: 'pointer' }}>Cancel</button>
-              <button onClick={requestAccountClosure} style={{ padding: '6px 16px', fontSize: '13px', fontWeight: 600, color: '#FFF', background: '#EF4444', border: 'none', borderRadius: '6px', cursor: 'pointer' }}>Confirm Request</button>
-            </div>
-          </div>
-        )}
-      </Card>
-
+  return <main className="account-settings-page">
+    <header className="account-settings-header"><div><div className="settings-eyebrow">CLIENT PORTAL <span>/</span> ACCOUNT</div><h1>Settings</h1><p>Manage your company account, security, and how Kongila keeps you informed.</p></div></header>
+    {feedback && <div className={`settings-global-feedback is-${feedback.tone}`} role={feedback.tone === 'error' ? 'alert' : 'status'}>{feedback.text}<button type="button" onClick={() => setFeedback(null)} aria-label="Dismiss">×</button></div>}
+    <div className="settings-layout"><nav className="settings-navigation" aria-label="Settings categories">{tabs.map(item => <button type="button" key={item.key} className={tab === item.key ? 'is-active' : ''} aria-current={tab === item.key ? 'page' : undefined} onClick={() => setTab(item.key)}><span aria-hidden="true">{item.icon}</span>{item.label}</button>)}</nav>
+      <div className="settings-content">
+        {tab === 'account' && <section className="settings-surface"><header className="settings-section-heading"><div><span className="settings-eyebrow">YOUR ORGANISATION</span><h2>Account and company profile</h2><p>Account identity is read-only here. Update your contact and company details below.</p></div></header>
+          <form onSubmit={saveAccount} className="settings-form-grid"><ReadOnlyField label="Account holder" value={currentUser?.name || currentUser?.fullName || '—'} /><ReadOnlyField label="Sign-in email" value={currentUser?.email || '—'} help="Contact support to update your sign-in email after identity verification." />
+            <label>Role or position<input value={profileDraft.position} onChange={e => setProfileDraft({ ...profileDraft, position: e.target.value })} maxLength={120} /></label><label>Phone number<input type="tel" value={profileDraft.phone} onChange={e => setProfileDraft({ ...profileDraft, phone: e.target.value })} maxLength={40} /></label>
+            <div className="settings-form-divider"><span>Company profile</span>{!canManageCompany && <small>Company details are read-only for this access level.</small>}</div>
+            <label>Company name<input disabled={!canManageCompany} required value={companyDraft.name} onChange={e => setCompanyDraft({ ...companyDraft, name: e.target.value })} maxLength={255} /></label><label>Industry<input disabled={!canManageCompany} value={companyDraft.industry} onChange={e => setCompanyDraft({ ...companyDraft, industry: e.target.value })} maxLength={255} /></label><label>Website<input disabled={!canManageCompany} type="url" placeholder="https://example.com" value={companyDraft.website} onChange={e => setCompanyDraft({ ...companyDraft, website: e.target.value })} /></label><label>Country<input disabled={!canManageCompany} value={companyDraft.country} onChange={e => setCompanyDraft({ ...companyDraft, country: e.target.value })} maxLength={100} /></label><label>Company size<input disabled={!canManageCompany} value={companyDraft.company_size} onChange={e => setCompanyDraft({ ...companyDraft, company_size: e.target.value })} maxLength={80} /></label>
+            {onSaveProfile && <div className="settings-form-actions settings-form-wide"><button className="settings-secondary-button" type="button" onClick={() => { setProfileDraft({ position: clientProfile?.position || '', phone: clientProfile?.phone || '' }); setCompanyDraft({ name: organization?.name || '', industry: organization?.industry || '', website: organization?.website || '', country: organization?.country || '', company_size: organization?.companySize || organization?.company_size || '' }); }}>Discard changes</button><button className="settings-primary-button" type="submit" disabled={saving || (!hasProfileChanges && !hasCompanyChanges)}>{saving ? 'Saving…' : 'Save account details'}</button></div>}
+          </form>
+        </section>}
+        {tab === 'security' && <SettingsSecurityPanel email={currentUser?.email || ''} />}
+        {tab === 'notifications' && <section className="settings-surface"><header className="settings-section-heading"><div><span className="settings-eyebrow">STAY IN THE LOOP</span><h2>Notification preferences</h2><p>Choose which updates you receive by email and WhatsApp.</p></div></header><div className="settings-preference-list"><div className="settings-preference-row is-heading"><span>Topic</span><span>Email</span><span>WhatsApp</span></div>{CLIENT_CATEGORIES.map(category => <div className="settings-preference-row" key={category.key}><div><strong>{category.label}</strong><small>Updates about {category.label.toLowerCase()}.</small></div>{(['email','whatsapp'] as const).map(channel => <label className="settings-toggle" key={channel} aria-label={`${category.label} by ${channel}`}><input type="checkbox" checked={Boolean(settings.notifications?.[channel]?.[category.key])} disabled={saving || (category.key === 'Billing' && channel === 'email' && Boolean(settings.notifications?.email?.Billing))} onChange={e => void saveSettings({ ...settings, notifications: { ...settings.notifications, [channel]: { ...settings.notifications[channel], [category.key]: e.target.checked } } })} /><span /></label>)}</div>)}</div><p className="settings-field-help">Billing email alerts remain on so invoices and receipts can reach your account.</p></section>}
+        {tab === 'preferences' && <section className="settings-surface"><header className="settings-section-heading"><div><span className="settings-eyebrow">REGIONAL PREFERENCES</span><h2>Timezone</h2><p>Interview and date displays use this preference where available. Individual interview records retain their scheduled timezone.</p></div></header><label className="settings-single-field">Your timezone<select disabled={saving} value={settings.preferences?.timezone || currentUser?.timezone || 'Africa/Lagos'} onChange={e => saveTimezone(e.target.value)}>{TIMEZONE_OPTIONS.map(zone => <option key={zone.value} value={zone.value}>{zone.label}</option>)}</select></label></section>}
+        {tab === 'billing' && <section className="settings-surface"><header className="settings-section-heading"><div><span className="settings-eyebrow">FINANCE</span><h2>Billing preferences</h2><p>Invoices, payment records, and billing contacts are managed in the Billing workspace.</p></div></header><div className="settings-info-panel"><span aria-hidden="true">▤</span><div><strong>Billing workspace</strong><p>Review invoices and payment status in one place. Saved card entry is not available in this portal.</p></div></div><button className="settings-primary-button" type="button" onClick={onOpenBilling} disabled={!onOpenBilling}>Open billing</button></section>}
+        {tab === 'privacy' && <section className="settings-surface settings-danger-surface"><header className="settings-section-heading"><div><span className="settings-eyebrow">ACCOUNT CONTROL</span><h2>Privacy and account closure</h2><p>Submit a request to the support team. Account closure is reviewed against active engagements.</p></div></header>{deleteSent ? <div className="settings-info-panel"><div><strong>Request submitted</strong><p>Support will contact you about the next steps.</p></div></div> : <form className="settings-closure-form" onSubmit={submitClosureRequest}><label>Reason for your request<textarea required minLength={8} maxLength={1000} value={deleteReason} onChange={e => setDeleteReason(e.target.value)} placeholder="Tell us why you are requesting account closure." /></label><button className="settings-danger-button" disabled={deleteBusy}>{deleteBusy ? 'Submitting…' : 'Send closure request'}</button></form>}</section>}
+      </div>
     </div>
-  );
+  </main>;
+}
+
+function ReadOnlyField({ label, value, help }: { label: string; value: string; help?: string }) {
+  return <label className="settings-readonly-field">{label}<input value={value} readOnly aria-readonly="true" />{help && <small>{help}</small>}</label>;
+}
+
+function mergeClientSettings(saved?: any): ClientSettings & Record<string, any> {
+  return { ...DEFAULT_SETTINGS, ...(saved || {}), notifications: {
+    email: { ...DEFAULT_SETTINGS.notifications.email, ...(saved?.notifications?.email || {}) },
+    whatsapp: { ...DEFAULT_SETTINGS.notifications.whatsapp, ...(saved?.notifications?.whatsapp || {}) }
+  }, paymentMethods: Array.isArray(saved?.paymentMethods) ? saved.paymentMethods : [] };
 }

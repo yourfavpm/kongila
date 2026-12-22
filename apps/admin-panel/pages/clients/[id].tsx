@@ -5,6 +5,7 @@ import Head from 'next/head';
 import { useRouter } from 'next/router';
 import { GlassCard, KongilaLoader } from '@kongila/ui';
 import { formatCurrency, formatDate } from '@kongila/utils';
+import { clientStanding } from '@kongila/analytics';
 import { supabase } from '../../lib/supabaseClient';
 import {
   enrichUsersWithRoleAssignments,
@@ -194,7 +195,34 @@ export default function ClientProfileView() {
   if (!client) return <div style={{ padding: '40px' }}>Client not found.</div>;
 
   const activeContracts = clientContracts.filter(c => c.status === 'Signed' || c.status === 'Active');
-  const isAtRisk = client.status === 'At Risk' || (client.healthScore && client.healthScore < 75);
+  /**
+   * How this account stands.
+   *
+   * The page used to draw a circle containing `client.healthScore || 100`
+   * and caption it "Score dynamically calculated". organizations has no
+   * healthScore column and nothing ever calculated one, so every company on
+   * the platform scored exactly 100 and read "Healthy" — including the ones
+   * with overdue invoices.
+   *
+   * clientStanding reads facts that are true — money owed, whether anybody
+   * owns the account, whether there is live work — and carries the reasons
+   * it reached its answer, so the reading is inspectable rather than taken
+   * on trust. See the note in analytics/clients.ts on why this is not a
+   * score out of a hundred.
+   */
+  const standing = clientStanding({
+    ...client,
+    activeContractCount: activeContracts.length,
+    openRequestCount: (clientRequests || []).filter((request: any) =>
+      !['closed', 'onboarding'].includes(String(request?.status || '').toLowerCase())).length,
+    requestCount: (clientRequests || []).length,
+    outstandingInvoiceTotal: (clientInvoices || [])
+      .filter((invoice: any) => ['sent', 'overdue'].includes(String(invoice?.status || '').toLowerCase()))
+      .reduce((total: number, invoice: any) => total + (Number(invoice?.amount) || 0), 0),
+    hasOverdueInvoice: (clientInvoices || []).some((invoice: any) =>
+      String(invoice?.status || '').toLowerCase() === 'overdue')
+  });
+  const isAtRisk = standing.actionable;
   const currentAccountManagerId = client.account_manager_id || client.accountManagerId;
   const currentAccountManager = adminUsers.find(u => u.id === currentAccountManagerId);
   const hasAccountManager = Boolean(currentAccountManagerId);
@@ -254,23 +282,22 @@ export default function ClientProfileView() {
             
             <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
               <GlassCard>
-                <h3 style={{ fontSize: '15px', fontWeight: 600, marginBottom: '16px' }}>Account Health</h3>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginBottom: '16px' }}>
-                  <div style={{ 
-                    width: '64px', height: '64px', borderRadius: '50%', 
-                    border: `4px solid ${isAtRisk ? '#EF4444' : '#10B981'}`,
-                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    fontSize: '20px', fontWeight: 700, color: isAtRisk ? '#EF4444' : '#10B981'
-                  }}>
-                    {client.healthScore || 100}
-                  </div>
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: '15px', color: isAtRisk ? '#EF4444' : '#10B981' }}>
-                      {isAtRisk ? 'At Risk' : 'Healthy'}
-                    </div>
-                    <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Score dynamically calculated.</div>
-                  </div>
+                <h3 style={{ fontSize: '15px', fontWeight: 600, marginBottom: '16px' }}>Account standing</h3>
+                <div style={{
+                  fontSize: '17px', fontWeight: 800, marginBottom: '10px',
+                  color: isAtRisk ? '#EF4444' : 'var(--text-primary)'
+                }}>
+                  {standing.label}
                 </div>
+                {/* The reasons, listed. A reading nobody can inspect is a
+                    score by another name. */}
+                <ul style={{ margin: 0, paddingLeft: '18px', display: 'grid', gap: '5px' }}>
+                  {standing.reasons.map((reason: string, index: number) => (
+                    <li key={index} style={{ fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+                      {reason}
+                    </li>
+                  ))}
+                </ul>
               </GlassCard>
 
               {/* Who the company's own administrator is. The page showed the
@@ -558,7 +585,19 @@ export default function ClientProfileView() {
           <title>{client.name} - Kongila Admin</title>
         </Head>
 
-        <button onClick={() => router.push('/?tab=client-pipeline')} className="btn-secondary" style={{ marginBottom: '20px', fontSize: '13px', padding: '6px 14px', borderRadius: '8px' }}>← Back to Clients</button>
+        {/* Back to the list they were reading, with their filters intact.
+            The workspace passes ?from= when it opens a company. */}
+        <button
+          onClick={() => {
+            const from = Array.isArray(router.query.from) ? router.query.from[0] : router.query.from;
+            const safe = typeof from === 'string' && from.startsWith('/') && !from.startsWith('//');
+            router.push(safe ? from : '/?tab=client-pipeline');
+          }}
+          className="btn-secondary"
+          style={{ marginBottom: '20px', fontSize: '13px', padding: '6px 14px', borderRadius: '8px' }}
+        >
+          ← Back to Clients
+        </button>
         
         <div className="page-header" style={{ marginBottom: '32px' }}>
           <div>
@@ -576,7 +615,7 @@ export default function ClientProfileView() {
               display: 'flex',
               alignItems: 'center'
             }}>
-              {isAtRisk ? 'Account At Risk' : 'Healthy Account'}
+              {standing.label}
             </span>
           </div>
         </div>

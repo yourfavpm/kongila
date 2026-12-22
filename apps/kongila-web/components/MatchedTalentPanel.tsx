@@ -42,6 +42,8 @@ export default function MatchedTalentPanel({
   onViewInterview,
 }: MatchedTalentPanelProps) {
   const [sortOption, setSortOption] = useState<"matchScore" | "vettingScore" | "recent">("matchScore");
+  const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null);
+  const [candidateFilter, setCandidateFilter] = useState<'all' | 'shortlisted' | 'interview' | 'hired'>('all');
   // The candidate whose profile is open in the drawer, with the role and the
   // match they are being read against. "View Full Profile" used to be an
   // anchor whose click handler was alert("Full Profile Modal integration
@@ -63,12 +65,11 @@ export default function MatchedTalentPanel({
   );
 
   const getTalentGrade = (talent: any) => {
-    // Keep the submitted candidate visible even when the grade is below A.
-    return talent.grade || "A";
+    return talent.grade || null;
   };
 
   const getVettingScore = (talent: any) => {
-    return talent.vettingScore || 85;
+    return talent.vettingScore ?? talent.vettingScores?.composite ?? null;
   };
 
   // Pre-process and filter matches
@@ -99,6 +100,19 @@ export default function MatchedTalentPanel({
       return { request: req, candidates: finalList };
     }).filter(group => group.candidates.length > 0);
   }, [eligibleRequests, matches, talents, sortOption]);
+
+  const selectedGroup = processedGroups.find((group) => String(group.request.id) === String(selectedRoleId)) || processedGroups[0];
+  const shortlistedCount = processedGroups.reduce((total, group) => total + group.candidates.filter(({ match }) => String(match.status).toLowerCase() === 'shortlisted').length, 0);
+  const interviewCount = processedGroups.reduce((total, group) => total + group.candidates.filter(({ match, talent }) => interviews.some((item) => String(item.requestId) === String(group.request.id) && (String(item.matchId || '') === String(match.id) || String(item.talentId) === String(talent.id)))).length, 0);
+  const hasHire = (request: any, match: any, talent: any) => String(match.status).toLowerCase() === 'accepted' || (request.offers || []).some((offer: any) => String(offer.talentId ?? offer.talent_id) === String(talent.id) && String(offer.matchId ?? offer.match_id) === String(match.id) && ['accepted', 'contract_active'].includes(String(offer.status || '').toLowerCase()));
+  const hiredCount = processedGroups.reduce((total, group) => total + group.candidates.filter(({ match, talent }) => hasHire(group.request, match, talent)).length, 0);
+  const visibleCandidates = selectedGroup?.candidates.filter(({ match, talent }) => {
+    if (candidateFilter === 'shortlisted') return String(match.status).toLowerCase() === 'shortlisted';
+    const related = interviews.filter((item) => String(item.requestId) === String(selectedGroup.request.id) && (String(item.matchId || '') === String(match.id) || String(item.talentId) === String(talent.id)));
+    if (candidateFilter === 'interview') return related.length > 0;
+    if (candidateFilter === 'hired') return hasHire(selectedGroup.request, match, talent);
+    return true;
+  }) || [];
 
   const toggleShortlist = async (match: any) => {
     if (String(match.status).toLowerCase() === 'shortlisted') return;
@@ -179,7 +193,7 @@ export default function MatchedTalentPanel({
   };
 
   return (
-    <div style={{ maxWidth: "1200px", margin: "0 auto", padding: "32px", display: "flex", flexDirection: "column", gap: "32px" }}>
+    <div className="matched-talent-page" style={{ maxWidth: "1280px", margin: "0 auto", padding: "clamp(18px, 3vw, 36px)", display: "flex", flexDirection: "column", gap: "24px" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}>
         <div>
           <h1 style={{ fontSize: "28px", fontWeight: 800, color: "#0F172A", margin: "0 0 8px 0" }}>Matched Talent</h1>
@@ -200,17 +214,28 @@ export default function MatchedTalentPanel({
         </div>
       </div>
 
+      <section className="mt-overview" aria-label="Matching overview">
+        {[{ label: 'Open roles with matches', value: processedGroups.length, tone: 'blue' }, { label: 'Matched candidates', value: processedGroups.reduce((sum, group) => sum + group.candidates.length, 0), tone: 'sky' }, { label: 'Shortlisted', value: shortlistedCount, tone: 'teal' }, { label: 'Interview activity', value: interviewCount, tone: 'lavender' }, { label: 'Hired', value: hiredCount, tone: 'green' }].map((metric) => <div className={`mt-metric mt-metric--${metric.tone}`} key={metric.label}><span>{metric.label}</span><strong>{metric.value}</strong></div>)}
+      </section>
+
+      {processedGroups.length > 0 && <section className="mt-role-section" aria-label="Roles with matched candidates">
+        <div className="mt-section-heading"><div><span className="mt-eyebrow">YOUR OPEN ROLES</span><h2>Choose a role to explore</h2></div><span>{processedGroups.length} {processedGroups.length === 1 ? 'role' : 'roles'} with matches</span></div>
+        <div className="mt-role-list" role="tablist" aria-label="Matched roles">
+          {processedGroups.map((group) => <button key={group.request.id} type="button" role="tab" aria-selected={String(selectedGroup?.request.id) === String(group.request.id)} className={`mt-role-tab${String(selectedGroup?.request.id) === String(group.request.id) ? ' is-active' : ''}`} onClick={() => { setSelectedRoleId(String(group.request.id)); setCandidateFilter('all'); }}><span>{requestTitle(group.request)}</span><strong>{group.candidates.length}</strong></button>)}
+        </div>
+      </section>}
+
       {processedGroups.length === 0 ? (
         <div style={{ textAlign: "center", padding: "80px 20px", background: "#F8FAFC", borderRadius: "16px", border: "1px dashed #CBD5E1" }}>
           <div style={{ fontSize: "48px", marginBottom: "16px", opacity: 0.5 }}>👥</div>
-          <h3 style={{ fontSize: "18px", fontWeight: 700, color: "#0F172A", margin: "0 0 8px 0" }}>No candidates ready for review yet</h3>
-          <p style={{ color: "#64748B", margin: 0 }}>We are currently vetting candidates for your requests. You'll be notified as soon as they are ready.</p>
+          <h3 style={{ fontSize: "18px", fontWeight: 700, color: "#0F172A", margin: "0 0 8px 0" }}>{eligibleRequests.length ? 'Your roles are being matched' : 'No open roles yet'}</h3>
+          <p style={{ color: "#64748B", margin: 0 }}>{eligibleRequests.length ? "We're reviewing candidates for your open roles. New matches will appear here when they're ready." : 'Create a role request to start finding candidates for your team.'}</p>
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: "40px" }}>
-          {processedGroups.map(group => (
+          {selectedGroup && (() => { const group = selectedGroup; return (
             <div key={group.request.id}>
-              <div style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "20px", paddingBottom: "12px", borderBottom: "2px solid #E2E8F0" }}>
+              <div className="mt-role-overview" style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "20px", paddingBottom: "12px", borderBottom: "1px solid var(--border-glass)" }}>
                 <h2 style={{ fontSize: "20px", fontWeight: 800, color: "#0F172A", margin: 0 }}>
                   {requestTitle(group.request)}
                 </h2>
@@ -219,8 +244,9 @@ export default function MatchedTalentPanel({
                 </span>
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(350px, 1fr))", gap: "24px" }}>
-                {group.candidates.map(({ match, talent }) => {
+              <div className="mt-filter-row"><span>{visibleCandidates.length} of {group.candidates.length} candidates</span><select aria-label="Filter candidates" value={candidateFilter} onChange={(event) => setCandidateFilter(event.target.value as any)}><option value="all">All candidates</option><option value="shortlisted">Shortlisted</option><option value="interview">Interview activity</option><option value="hired">Hired</option></select><button type="button" className="mt-reset" onClick={() => setCandidateFilter('all')} disabled={candidateFilter === 'all'}>Reset filters</button></div>
+              {visibleCandidates.length ? <div className="mt-candidate-grid">
+                {visibleCandidates.map(({ match, talent }) => {
                   const isShortlisted = String(match.status).toLowerCase() === 'shortlisted';
                   const offer = (group.request.offers || []).find((candidateOffer: any) =>
                     String(candidateOffer.talentId ?? candidateOffer.talent_id) === String(talent.id)
@@ -230,6 +256,13 @@ export default function MatchedTalentPanel({
                   const offerInProgress = ['draft', 'submitted', 'revision_requested', 'admin_approved', 'sent_to_talent'].includes(offerStatus);
                   const hasAcceptedOffer = ['accepted', 'contract_active'].includes(offerStatus);
                   const breakdown = match.breakdown || {} as any;
+                  const fitAreas = [
+                    ['Skills', breakdown.skillFit],
+                    ['Behaviour', breakdown.behaviourFit],
+                    ['Personality', breakdown.personalityFit]
+                  ].filter(([, value]) => Number(value) > 0);
+                  const candidateSkills = talent.primarySkills || [];
+                  const matchScore = match.score === null || match.score === undefined ? null : Number(match.score);
                   const candidateInterviews = interviews.filter((interview) =>
                     String(interview.requestId) === String(group.request.id)
                     && (String(interview.matchId || '') === String(match.id)
@@ -261,10 +294,11 @@ export default function MatchedTalentPanel({
                   return (
                     <div 
                       key={match.id}
+                      className="mt-candidate-card"
                       style={{
                         background: "#FFF",
                         borderRadius: "16px",
-                        border: isShortlisted ? "2px solid #2563EB" : "1px solid #E2E8F0",
+                        border: isShortlisted ? "1px solid #8CB7A5" : "1px solid #E2E8F0",
                         boxShadow: isShortlisted ? "0 4px 12px rgba(37, 99, 235, 0.1)" : "0 2px 4px rgba(0,0,0,0.02)",
                         overflow: "hidden",
                         position: "relative",
@@ -273,9 +307,12 @@ export default function MatchedTalentPanel({
                     >
                       {/* Shortlist Star */}
                       <button
+                        type="button"
+                        className={`mt-shortlist-toggle${isShortlisted ? ' is-shortlisted' : ''}`}
                         onClick={() => toggleShortlist(match)}
                         disabled={isShortlisted || isTerminalMatch}
                         title={isShortlisted ? "Shortlisted" : "Shortlist candidate"}
+                        aria-label={isShortlisted ? 'Candidate shortlisted' : 'Shortlist candidate'}
                         style={{
                           position: "absolute",
                           top: "16px",
@@ -284,13 +321,13 @@ export default function MatchedTalentPanel({
                           border: "none",
                           width: "36px",
                           height: "36px",
-                          borderRadius: "50%",
+                          borderRadius: "10px",
                           display: "flex",
                           alignItems: "center",
                           justifyContent: "center",
                           cursor: "pointer",
                           boxShadow: "0 2px 8px rgba(0,0,0,0.1)",
-                          color: isShortlisted ? "#F59E0B" : "#CBD5E1",
+                          color: isShortlisted ? "#28745B" : "#7A8798",
                           fontSize: "18px",
                           zIndex: 2,
                           transition: "color 0.2s"
@@ -299,146 +336,52 @@ export default function MatchedTalentPanel({
                         ★
                       </button>
 
-                      <div style={{ padding: "24px" }}>
-                        <div style={{ display: "flex", gap: "16px", marginBottom: "20px" }}>
-                          <img 
-                            src={talent.profilePhotoUrl || talent.avatar || "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150"} 
+                      <div className="mt-card-content" style={{ padding: "20px" }}>
+                        <div className="mt-candidate-identity" style={{ display: "flex", gap: "14px", marginBottom: "15px" }}>
+                          {talent.profilePhotoUrl || talent.avatar ? <img
+                            src={talent.profilePhotoUrl || talent.avatar}
                             alt={talent.name}
-                            style={{ width: "72px", height: "72px", borderRadius: "16px", objectFit: "cover" }}
-                          />
-                          <div style={{ flex: 1, paddingRight: "30px" }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                              <h3 style={{ margin: 0, fontSize: "18px", fontWeight: 800, color: "#0F172A" }}>{talent.name}</h3>
-                              <span style={{ 
-                                padding: "2px 6px", 
-                                borderRadius: "4px", 
-                                fontSize: "11px", 
-                                fontWeight: 800, 
-                                background: getTalentGrade(talent) === "A+" ? "#FEF3C7" : "#F1F5F9", 
-                                color: getTalentGrade(talent) === "A+" ? "#D97706" : "#475569" 
-                              }}>
-                                Grade {getTalentGrade(talent)}
-                              </span>
+                            style={{ width: "68px", height: "68px", borderRadius: "17px", objectFit: "cover", flexShrink: 0 }}
+                          /> : <div aria-label={`${talent.name} profile`} className="mt-avatar-fallback">{String(talent.name || '?').split(/\s+/).slice(0, 2).map((part: string) => part[0]).join('').toUpperCase()}</div>}
+                          <div className="mt-candidate-copy">
+                            <h3 style={{ margin: 0, fontSize: "17px", fontWeight: 760, color: "#17233A" }}>{talent.name}</h3>
+                            <div className="mt-candidate-title">
+                              {[talent.title || talent.primaryRoleCategory, talent.seniorityLevel].filter(Boolean).join(' · ')}
                             </div>
-                            {(offerInProgress || hasAcceptedOffer) && <span style={{ display: 'inline-flex', marginTop: 7, padding: '4px 9px', borderRadius: 999, background: hasAcceptedOffer ? '#DCFCE7' : '#FEF3C7', color: hasAcceptedOffer ? '#166534' : '#92400E', fontSize: 11, fontWeight: 800 }}>
-                              {hasAcceptedOffer ? 'Hired' : 'Offer stage'}
-                            </span>}
-                            <div style={{ fontSize: "14px", color: "#64748B", marginTop: "4px", fontWeight: 500 }}>
-                              {talent.title || talent.primaryRoleCategory} • {talent.seniorityLevel || "Mid"}
+                            <div className="mt-candidate-location">
+                              <span>{[talent.country, talent.timezone].filter(Boolean).join(' · ') || 'Location not provided'}</span>
                             </div>
-                            <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#94A3B8", marginTop: "6px" }}>
-                              <span>📍 {talent.country || "Remote"} ({talent.timezone || "UTC"})</span>
-                            </div>
+                            {(isShortlisted || offerInProgress || hasAcceptedOffer) && <span className={`mt-candidate-status${hasAcceptedOffer ? ' is-hired' : isShortlisted ? ' is-shortlisted' : ' is-offer'}`}>{hasAcceptedOffer ? 'Hired' : isShortlisted ? 'Shortlisted' : 'Offer in progress'}</span>}
                           </div>
                         </div>
 
-                        {/* Metrics */}
-                        <div style={{ display: "flex", gap: "12px", marginBottom: "20px" }}>
-                          <div style={{ flex: 1, background: "#F8FAFC", padding: "12px", borderRadius: "12px", textAlign: "center" }}>
-                            <div style={{ fontSize: "20px", fontWeight: 800, color: "#2563EB" }}>{match.score || 0}%</div>
-                            <div style={{ fontSize: "11px", fontWeight: 700, color: "#64748B", textTransform: "uppercase", marginTop: "4px" }}>Match Score</div>
-                          </div>
-                          <div style={{ flex: 1, background: "#F8FAFC", padding: "12px", borderRadius: "12px", textAlign: "center" }}>
-                            <div style={{ fontSize: "20px", fontWeight: 800, color: "#0F172A" }}>{getVettingScore(talent)}</div>
-                            <div style={{ fontSize: "11px", fontWeight: 700, color: "#64748B", textTransform: "uppercase", marginTop: "4px" }}>Vetting Score</div>
-                          </div>
-                        </div>
+                        {matchScore !== null && <div className="mt-match-score"><div><strong>{matchScore}%</strong><span>Match</span></div><div className="mt-match-track" role="meter" aria-label="Candidate match score" aria-valuenow={matchScore} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${Math.max(0, Math.min(100, matchScore))}%` }} /></div>{getVettingScore(talent) !== null && <span className="mt-vetting-score">Vetting {getVettingScore(talent)}</span>}{getTalentGrade(talent) && <span className="mt-vetting-score">Grade {getTalentGrade(talent)}</span>}</div>}
 
-                        {/* Match Breakdown details (collapsible or just tags) */}
-                        <div style={{ marginBottom: "20px" }}>
-                          <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", marginBottom: "8px", textTransform: "uppercase" }}>Key Fit Areas</div>
-                          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-                            <span style={{ fontSize: "12px", padding: "4px 8px", background: "#F1F5F9", borderRadius: "6px", color: "#334155" }}>
-                              Skill: {breakdown.skillFit || 0}%
-                            </span>
-                            <span style={{ fontSize: "12px", padding: "4px 8px", background: "#F1F5F9", borderRadius: "6px", color: "#334155" }}>
-                              Behavior: {breakdown.behaviourFit || 0}%
-                            </span>
-                            <span style={{ fontSize: "12px", padding: "4px 8px", background: "#F1F5F9", borderRadius: "6px", color: "#334155" }}>
-                              Personality: {breakdown.personalityFit || 0}%
-                            </span>
-                          </div>
-                        </div>
+                        {fitAreas.length > 0 && <div className="mt-fit-areas">{fitAreas.map(([name, value]) => <span key={String(name)}>{name} {Number(value)}%</span>)}</div>}
 
-                        {/* Top Tags */}
-                        <div style={{ marginBottom: "24px", display: "flex", gap: "6px" }}>
-                          {(talent.primarySkills || []).slice(0, 2).map((skill: string, idx: number) => (
-                            <span key={idx} style={{ padding: "4px 10px", background: "#DBEAFE", color: "#1E40AF", borderRadius: "20px", fontSize: "12px", fontWeight: 600 }}>
+                        {candidateSkills.length > 0 && <div className="mt-skills-list">
+                          {candidateSkills.slice(0, 3).map((skill: string, idx: number) => (
+                            <span key={`${skill}-${idx}`}>
                               {skill}
                             </span>
                           ))}
-                          {(talent.primarySkills || []).length > 2 && (
-                            <span style={{ padding: "4px 10px", color: "#64748B", fontSize: "12px", fontWeight: 600 }}>
-                              +{(talent.primarySkills || []).length - 2} more
-                            </span>
-                          )}
-                        </div>
+                          {candidateSkills.length > 3 && <span className="mt-more-skills">+{candidateSkills.length - 3} more</span>}
+                        </div>}
 
                         {/* Actions */}
-                        <div style={{ display: "flex", gap: "12px" }}>
-                          {liveInterview && liveTrail ? (
-                            <button
-                              onClick={() => onViewInterview?.(liveInterview)}
-                              style={{
-                                flex: 1,
-                                background: liveTrail.waitingOn === 'Your move' ? "#FFFBEB" : "#F1F5F9",
-                                color: liveTrail.waitingOn === 'Your move' ? "#92400E" : "#334155",
-                                border: `1px solid ${liveTrail.waitingOn === 'Your move' ? "#FDE68A" : "#E2E8F0"}`,
-                                padding: "10px", borderRadius: "8px", fontSize: "12.5px",
-                                fontWeight: 700, cursor: "pointer", textAlign: "center", lineHeight: 1.35
-                              }}
-                            >
-                              <span style={{ display: "block" }}>Interview · {liveTrail.label}</span>
-                              <span style={{ display: "block", fontSize: "10.5px", fontWeight: 700, opacity: 0.8, marginTop: "2px" }}>
-                                {liveTrail.waitingOn === 'Your move' ? 'Needs your answer →' : 'View status →'}
-                              </span>
-                            </button>
-                          ) : (
-                          <button 
-                            onClick={() => handleRequestInterview(talent, group.request, match)}
-                            disabled={isTerminalMatch}
-                            style={{ flex: 1, background: isTerminalMatch ? "#CBD5E1" : "#2563EB", color: "#FFF", border: "none", padding: "10px", borderRadius: "8px", fontSize: "13px", fontWeight: 700, cursor: isTerminalMatch ? "not-allowed" : "pointer", transition: "background 0.2s" }}
-                            onMouseOver={(e) => { if (!isTerminalMatch) e.currentTarget.style.background = "#1D4ED8"; }}
-                            onMouseOut={(e) => { if (!isTerminalMatch) e.currentTarget.style.background = "#2563EB"; }}
-                          >
-                            Request Interview
-                          </button>
-                          )}
-                          <button 
-                            onClick={() => openRejection(match, talent, group.request)}
-                            disabled={isTerminalMatch}
-                            style={{ background: "#FEE2E2", color: "#B91C1C", border: "none", padding: "10px 16px", borderRadius: "8px", fontSize: "13px", fontWeight: 700, cursor: "pointer", transition: "background 0.2s" }}
-                            onMouseOver={(e) => e.currentTarget.style.background = "#FECACA"}
-                            onMouseOut={(e) => e.currentTarget.style.background = "#FEE2E2"}
-                          >
-                            Not a Fit
-                          </button>
-                          {hasCompletedInterview && onExtendOffer && !isTerminalMatch && !offer && (
-                            <button
-                              onClick={() => onExtendOffer(talent, group.request, match)}
-                              style={{ background: "#10B981", color: "#FFF", border: "none", padding: "10px 14px", borderRadius: "8px", fontSize: "13px", fontWeight: 700, cursor: "pointer" }}
-                            >
-                              Start Offer
-                            </button>
-                          )}
-                        </div>
-                        
-                        <div style={{ textAlign: "center", marginTop: "16px" }}>
-                          <button
-                            type="button"
-                            onClick={() => setProfileTarget({ talent, request: group.request, match })}
-                            style={{ background: "transparent", border: "none", color: "#4F46E5", fontSize: "13px", fontWeight: 600, cursor: "pointer", padding: "4px 8px" }}
-                          >
-                            View Full Profile →
-                          </button>
+                        <div className="mt-card-actions">
+                          {liveInterview && liveTrail ? <button type="button" className="mt-interview-state-button" onClick={() => onViewInterview?.(liveInterview)}><span>Interview · {liveTrail.label}</span><small>{liveTrail.waitingOn === 'Your move' ? 'Needs your answer →' : 'View status →'}</small></button> : <button type="button" className="mt-request-interview-button" onClick={() => handleRequestInterview(talent, group.request, match)} disabled={isTerminalMatch}>Request Interview</button>}
+                          <button type="button" className="mt-profile-button" onClick={() => setProfileTarget({ talent, request: group.request, match })}>View Profile</button>
+                          {hasCompletedInterview && onExtendOffer && !isTerminalMatch && !offer && <button type="button" className="mt-start-offer-button" onClick={() => onExtendOffer(talent, group.request, match)}>Start Offer</button>}
+                          <button type="button" className="mt-not-fit-button" onClick={() => openRejection(match, talent, group.request)} disabled={isTerminalMatch}>Not a Fit</button>
                         </div>
                       </div>
                     </div>
                   );
                 })}
-              </div>
+              </div> : <div className="mt-role-empty"><strong>No candidates match this filter</strong><span>Choose another filter to see candidates for this role.</span></div>}
             </div>
-          ))}
+          ); })()}
         </div>
       )}
 

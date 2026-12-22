@@ -177,6 +177,70 @@ async function loadDiary(talentId?: string | null, clientId?: string | null) {
 }
 
 /**
+ * Check proposed interview instants against the same diary rules used by the
+ * final write. Only the available instant values leave this service; callers
+ * never receive another interview's details.
+ */
+export async function checkInterviewAvailability(
+  actor: Actor,
+  input: { requestId?: string | null; matchId?: string | null; talentId?: string | null; slots?: string[]; durationMinutes?: number }
+): Promise<ServiceResult<{ availableSlots: string[] }>> {
+  if (!actor) return fail(401, 'Not authenticated.');
+  if (actor.kind !== 'client') return fail(403, 'Only a client can check interview availability.');
+  if (!input.requestId || !input.matchId || !input.talentId) return fail(400, 'A role, matched candidate and candidate id are required.');
+  if (!Array.isArray(input.slots) || input.slots.length > 100) return fail(400, 'Send up to 100 proposed time slots.');
+
+  const supabase = getSupabaseClient();
+  let request: any = null;
+  const { data: rowById, error: rowError } = await supabase
+    .from('talent_requests').select('*').eq('id', String(input.requestId)).maybeSingle();
+  if (rowError) return fail(500, 'The role request could not be loaded.');
+  request = rowById;
+  if (!request) {
+    const { data, error } = await supabase.from('talent_requests').select('*').eq('payload->>id', String(input.requestId)).maybeSingle();
+    if (error) return fail(500, 'The role request could not be loaded.');
+    request = data;
+  }
+  if (!request) return fail(404, 'The role request does not exist.');
+
+  let permitted = String(request.client_id) === String(actor.userId);
+  if (!permitted && actor.organizationId) {
+    const { data: members, error } = await supabase.from('client_profiles').select('user_id').eq('organization_id', actor.organizationId);
+    if (error) return fail(500, 'Your company membership could not be verified.');
+    permitted = (members || []).some((member: any) => String(member.user_id) === String(request.client_id));
+  }
+  if (!permitted) return fail(403, 'That role request does not belong to your company.');
+  const requestStatus = normalizeRequestStatus(request.payload?.status || request.status);
+  if (requestStatus === 'Closed' || requestStatus === 'Onboarding') return fail(409, `An interview cannot be requested for a ${requestStatus.toLowerCase()} role.`);
+
+  const { data: match, error: matchError } = await supabase.from('matches').select('id,status')
+    .eq('id', String(input.matchId)).eq('request_id', request.id).eq('talent_id', String(input.talentId)).maybeSingle();
+  if (matchError) return fail(500, 'The candidate match could not be verified.');
+  if (!match) return fail(403, 'This candidate is not matched to the selected role.');
+  if (['rejected', 'accepted'].includes(String(match.status).toLowerCase())) return fail(409, 'This candidate is no longer available for an interview on this role.');
+
+  let diary: any[];
+  try {
+    diary = await loadDiary(String(input.talentId), String(actor.userId));
+  } catch (error) {
+    console.error('[interviewService] availability lookup failed:', error);
+    return fail(500, 'The candidate calendar could not be checked. Try again shortly.');
+  }
+  const durationMinutes = Number(input.durationMinutes) || DEFAULT_DURATION_MINUTES;
+  const availableSlots = input.slots.filter((value) => {
+    const parsed = new Date(String(value));
+    if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) return false;
+    return findSchedulingConflicts({
+      startsAt: parsed.toISOString(),
+      durationMinutes,
+      talentId: String(input.talentId),
+      clientId: String(actor.userId)
+    }, diary).length === 0;
+  }).map(value => new Date(String(value)).toISOString());
+  return { ok: true, status: 200, data: { availableSlots } };
+}
+
+/**
  * Whether this actor is allowed to touch this interview.
  *
  * An admin may touch any. A client may touch their own. A candidate may touch

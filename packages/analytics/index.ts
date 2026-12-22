@@ -200,3 +200,39 @@ export function computeTalentProductivity(scores: {
     overall: Math.round((technical + workSimulation + behavioral + remoteReadiness) / 4)
   };
 }
+
+// ─── The operations dashboard ───────────────────────────────────────────────
+//
+// The KPI groups, the attention list, the lifecycle counts and the trend
+// series behind the admin dashboard. Same rule as computePlatformMetrics
+// above: anything that cannot be counted is reported as unavailable rather
+// than as zero, and no history is generated. Covered by dashboard.test.ts.
+// The .ts extension is required: this package's tests import index.ts under
+// --experimental-strip-types, which does not resolve extensionless relative
+// specifiers. Same convention as contractLifecycle.ts in workflows.
+export * from './dashboard.ts';
+
+// ─── Client companies ───────────────────────────────────────────────────────
+//
+// How a company stands, read from facts rather than from a score column that
+// does not exist, plus the filtering, sorting and CSV export behind the
+// Client Pipeline. Covered by clients.test.ts.
+export * from './clients.ts';
+
+// ─── Talent ─────────────────────────────────────────────────────────────────
+//
+// Where each candidate stands, and the filtering, sorting and export behind
+// the Talent Pipeline. Covered by talent.test.ts.
+export * from './talent.ts';
+
+// ─── Tables ─────────────────────────────────────────────────────────────────
+//
+// Paging that clamps rather than returning an empty page, and the row count
+// under a table. Covered by table.test.ts.
+export * from './table.ts';
+
+// ─── Carrying a filter between screens ──────────────────────────────────────
+//
+// Seeding a screen's filters from the URL, so a link from the dashboard
+// arrives filtered. Covered by queryFilters.test.ts.
+export * from './queryFilters.ts';

@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { getRequestUser, getSupabaseClient, notifyAdmins, notifyUsers, getTalentComplianceStatus } from '@kongila/database';
+import { getRequestUser, getSupabaseClient, notifyAdmins, notifyUsers, getTalentComplianceStatus, recordOfferEvent } from '@kongila/database';
 import { matchingProgressStatus } from '@kongila/workflows';
 
 /**
@@ -142,6 +142,15 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         return res.status(500).json({ error: `Could not record your response: ${error.message}` });
       }
       if (!declined) return res.status(409).json({ error: 'This offer has already been answered.' });
+      await recordOfferEvent(actor, {
+        offerId: String(offer.id),
+        event: 'offer.declined',
+        fromStatus: 'sent_to_talent',
+        toStatus: 'declined',
+        note: reason || null,
+        visibility: 'all'
+      });
+
       const stageWarning = await advanceRequestStage(supabase, offer.request_id, 'offer_declined');
       const roleTitle = offer.role_title || 'the role';
       const notice = offer.client_id
@@ -214,6 +223,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       roleTitle
     }, { sourceRecordId: String(offer.id) });
     warnings.push(...notice.warnings, ...opsNotice.warnings);
+
+    // On the offer's own record, so the history answers "when did they say
+    // yes, and to what" without anyone reading free text in audit_logs.
+    await recordOfferEvent(actor, {
+      offerId: String(offer.id),
+      event: 'offer.accepted',
+      fromStatus: 'sent_to_talent',
+      toStatus: 'accepted',
+      visibility: 'all'
+    });
 
     // The accepted offer remains the source record. An operator generates and sends its contract separately.
     return res.status(200).json({ ok: true, status: 'accepted', warnings });

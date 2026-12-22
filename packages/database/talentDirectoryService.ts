@@ -49,6 +49,9 @@ function unpack(row: any) {
     id: row.id,
     userId: row.user_id,
     name: row.full_name,
+    // Filled in from the users table afterwards. talent_profiles has no
+    // email column, and the envelope's copy is only there for candidates
+    // who happened to be created through a path that wrote one.
     email: t.email || null,
     title: row.level,
     phone: row.phone,
@@ -125,6 +128,45 @@ async function accountManagerTalentIds(supabase: any, actor: Actor): Promise<Set
  * The matching screen used to apply that rule in the browser, against
  * every candidate on the platform.
  */
+/**
+ * The real email addresses, from the users table.
+ *
+ * `unpack` reads email out of the JSON envelope in the bio column, where it
+ * is only present for candidates created through a path that happened to
+ * write one. Everyone else came back with email: null, so an operator
+ * opening a candidate's profile saw no way to contact them — the field was
+ * on the page and empty.
+ *
+ * talent_profiles has no email column; it has user_id, and the address lives
+ * in public.users. One lookup for the whole page rather than one per row.
+ */
+async function attachEmails(supabase: any, rows: any[]): Promise<any[]> {
+  const userIds = [...new Set(rows.map(row => String(row.userId || '')).filter(Boolean))];
+  if (userIds.length === 0) return rows;
+
+  const { data, error } = await supabase
+    .from('users').select('id, email, name').in('id', userIds);
+
+  if (error) {
+    // The profile is still worth showing without it. Failing the whole read
+    // because an email could not be resolved would be a worse trade.
+    console.warn('[talents] email lookup failed:', error.message);
+    return rows;
+  }
+
+  const byId = new Map((data || []).map((user: any) => [String(user.id), user]));
+  return rows.map(row => {
+    const user = byId.get(String(row.userId || ''));
+    return {
+      ...row,
+      // The envelope's copy is the fallback, not the source: an address
+      // changed in account settings is written to users, not to the bio.
+      email: user?.email || row.email || null,
+      accountName: user?.name || null
+    };
+  });
+}
+
 export async function listTalents(
   actor: Actor,
   options: { shortlistable?: boolean } = {}
@@ -158,7 +200,7 @@ export async function listTalents(
     });
   }
 
-  return { ok: true, status: 200, data: await signDbFileUrls(rows) };
+  return { ok: true, status: 200, data: await signDbFileUrls(await attachEmails(supabase, rows)) };
 }
 
 /** One candidate, with the records attached to them. */
@@ -204,8 +246,13 @@ export async function getTalent(actor: Actor, talentId: string): Promise<Directo
     return { ...doc, isSigned: Boolean(signature), signedAt: signature?.signed_at || null };
   });
 
+  // One candidate, so one lookup. Without this the profile page shows an
+  // empty space where the address should be, which is what sent operators
+  // back to the database to find out how to contact somebody.
+  const [withEmail] = await attachEmails(supabase, [unpack(row)]);
+
   const data = {
-    talent: unpack(row),
+    talent: withEmail,
     documents: documents.data || [],
     complianceDocuments: requiredDocuments,
     complianceSummary: {

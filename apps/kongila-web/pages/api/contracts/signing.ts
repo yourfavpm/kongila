@@ -16,6 +16,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   if (!actor) return res.status(401).json({ error: 'Not authenticated' });
 
   if (req.method === 'GET') {
+    const refused = requireClientPermission(actor, 'view:contracts');
+    if (refused) return res.status(refused.status).json({ error: refused.error });
     const result = await getContractUploads(actor, String(req.query.contractId || ''));
     if (!result.ok) return res.status(result.status).json({ error: result.error });
     res.setHeader('Cache-Control', 'private, no-store');

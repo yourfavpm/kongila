@@ -1,14 +1,31 @@
 import { apiFetch } from '../lib/apiFetch';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useReducer } from 'react';
+import { initialWorkspaceLoadState, workspaceLoadReducer, isLatestRequest } from '@kongila/utils';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, LineChart, Line, AreaChart, Area, Cell, PieChart, Pie, Sector } from 'recharts';
 import { supabase } from '../lib/supabaseClient';
 import Head from 'next/head';
 import { useRouter } from 'next/router';
-import { GlassCard, Badge, NeonButton, AgentBadge, Chip, KongilaLoader, confirmInApp, promptInApp } from '@kongila/ui';
+import { GlassCard, Badge, NeonButton, AgentBadge, Chip, KongilaLoader, WorkspaceSkeleton, MascotNotice, confirmInApp, promptInApp } from '@kongila/ui';
 import UnassignedTalentPrompt from '../components/UnassignedTalentPrompt';
-import ContractsManager from '../components/ContractsManager';
+import { isTalentManagerAssignable } from '../lib/adminRoleFilters';
+// ContractsManager is retired, not deleted. It was the generated-contract
+// screen: it expanded the selected contract under the table and called
+// /api/contracts/generate and /api/contracts/templates, both withdrawn on
+// 1 December when contracts became uploaded files. Its file is untouched,
+// so restoring it is this import and the case below.
+import ContractsWorkspace from '../components/ContractsWorkspace';
+import HiringRequestsWorkspace from '../components/HiringRequestsWorkspace';
+import OffersWorkspace from '../components/OffersWorkspace';
+import AdminSidebar from '../components/AdminSidebar';
+import AdminTopBar from '../components/AdminTopBar';
+import AdminDashboard from '../components/AdminDashboard';
+import ClientPipelineWorkspace from '../components/ClientPipelineWorkspace';
+import TalentPipelineWorkspace from '../components/TalentPipelineWorkspace';
 import EngagementsManager from '../components/EngagementsManager';
-import ContractPreparation from '../components/ContractPreparation';
+// ContractPreparation is no longer mounted here. The Offer Queue is about
+// offers; the contract that follows one lives in Contracts, which now
+// covers the whole lifecycle. openContractForOffer below opens the right
+// contract there, creating it from the offer if this is the first time.
 import ComplianceManager from '../components/ComplianceManager';
 import FinanceManager from '../components/FinanceManager';
 import AdminLogin from '../components/AdminLogin';
@@ -274,7 +291,7 @@ export default function AdminPanel() {
   // What this operator may do, as the server resolved it for this request.
   // Everything that shows, hides or refuses reads this, not the role name.
   const [currentPermissions, setCurrentPermissions] = useState<string[]>([]);
-  /** The accepted offer whose contract is being prepared, if any. */
+  /** Set while an offer's contract is being opened, so the button can wait. */
   const [preparingOffer, setPreparingOffer] = useState<any | null>(null);
   const can = (permission: string) => currentPermissions.includes(permission);
   const canSeeTab = (tab: string) => currentPermissions.includes(`view:${tab}`);
@@ -366,24 +383,15 @@ export default function AdminPanel() {
   // looked like it held no data — and then it filled in a second or two
   // later. Set in the finally below so a failed load shows the portal rather
   // than hanging on the loader for ever.
-  const [dataReady, setDataReady] = useState(false);
+  const [workspaceLoad, dispatchWorkspaceLoad] = useReducer(workspaceLoadReducer, initialWorkspaceLoadState);
+  const dataReady = workspaceLoad.ready;
+  const hasLoadedResourceData = workspaceLoad.hasData;
+  const dataLoadError = workspaceLoad.error;
+  const isRefreshingResourceData = workspaceLoad.refreshing;
+  const dataSyncGenerationRef = useRef(0);
+  const dataSyncAbortRef = useRef<AbortController | null>(null);
 
-  // A loading gate must never be able to trap someone.
-  //
-  // dataReady flips in exactly one place: when the first load finishes. If
-  // that request hangs — a cold function, a route that never answers — it
-  // never flips, and the person sits on a loading screen for ever with no
-  // way forward. That is what took the admin portal down: not a failure to
-  // sign in, but a sign-in that succeeded into a screen that never resolved.
-  //
-  // The portal now gives up waiting and renders regardless. Empty lists that
-  // fill in a moment later are a far smaller problem than a door that will
-  // not open, and the data layer reports its own errors.
-  useEffect(() => {
-    if (dataReady) return;
-    const giveUp = setTimeout(() => setDataReady(true), 8000);
-    return () => clearTimeout(giveUp);
-  }, [dataReady]);
+  // The shared load reducer transitions only when a request starts, succeeds, or fails. A slow pending request remains loading.
 
 
   // ── Navigation
@@ -395,6 +403,63 @@ export default function AdminPanel() {
   };
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
+  /**
+   * Which offer is open, from the URL.
+   *
+   * An operations email links straight to an offer. Holding this here
+   * rather than inside the workspace means the link lands on the offer,
+   * and the back button goes back to the queue instead of out of the
+   * admin panel.
+   */
+  const initialOffer = typeof router.query.offer === 'string' ? router.query.offer : null;
+  const [openOfferId, setOpenOfferId] = useState<string | null>(initialOffer);
+  useEffect(() => {
+    if (!router.isReady) return;
+    const requested = Array.isArray(router.query.offer) ? router.query.offer[0] : router.query.offer;
+    setOpenOfferId(requested ? String(requested) : null);
+  }, [router.isReady, router.query.offer]);
+
+  /**
+   * Opens an accepted offer's contract, in Contracts.
+   *
+   * The Offer Queue used to mount the whole preparation panel inline, so
+   * the same contract could be half-prepared in two places and visible in
+   * neither from the other. The offer still starts it — that is where an
+   * operator is when the offer is accepted — but the work happens on the
+   * contract's own page.
+   *
+   * `start` is idempotent: it opens the flow for an offer, or picks up the
+   * contract already opened for it, so pressing this twice lands on the
+   * same contract rather than creating a second.
+   */
+  const openContractForOffer = async (offer: any) => {
+    if (!offer?.id) return;
+    setPreparingOffer(offer);
+    try {
+      const response = await apiFetch('/api/contracts/uploads', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'start', offerId: String(offer.id) })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body?.error || 'That contract could not be opened.');
+
+      // startContractForOffer answers { contract, created }.
+      const contractId = String(body.contract?.id || body.contractId || '');
+      if (!contractId) throw new Error('The contract was opened without an id.');
+
+      setActiveTabState('contracts');
+      void router.push(
+        { pathname: '/', query: { tab: 'contracts', contract: contractId } },
+        undefined,
+        { shallow: true, scroll: false }
+      );
+    } catch (cause: any) {
+      alert(cause?.message || 'That contract could not be opened.');
+    } finally {
+      setPreparingOffer(null);
+    }
+  };
+
   // ── Selection
   const [selectedTalent, setSelectedTalent] = useState<TalentProfile | null>(null);
   const [selectedRequest, setSelectedRequest] = useState<ServiceRequest | null>(null);
@@ -404,7 +469,6 @@ export default function AdminPanel() {
 
   // ── Search states
   const [talentSearchQuery, setTalentSearchQuery] = useState('');
-  const [clientSearchQuery, setClientSearchQuery] = useState('');
   const [requestSearchQuery, setRequestSearchQuery] = useState('');
 
   // ── Vetting form
@@ -480,6 +544,11 @@ export default function AdminPanel() {
   // ─── DATA SYNC ──────────────────────────────────────────────────────────────
 
   const syncFromDb = async () => {
+    const generation = ++dataSyncGenerationRef.current;
+    dataSyncAbortRef.current?.abort();
+    const controller = new AbortController();
+    dataSyncAbortRef.current = controller;
+    dispatchWorkspaceLoad({ type: 'start' });
     try {
       const resourceNames = [
         'organizations', 'clientProfiles', 'users', 'talents', 'clientRequests',
@@ -498,7 +567,7 @@ export default function AdminPanel() {
       // returned and the rest discarded. Twenty-seven resources meant doing
       // all of that twenty-seven times, which is the wait after signing in.
       // The batch route does it once.
-      const resourceRes = await apiFetch(`/api/resources?names=${resourceNames.join(',')}`);
+      const resourceRes = await apiFetch(`/api/resources?names=${resourceNames.join(',')}`, { signal: controller.signal });
       if (!resourceRes.ok) {
         const detail = await resourceRes.json().catch(() => ({}));
         throw new Error(detail?.error || `Could not load the console data: ${resourceRes.status}`);
@@ -507,12 +576,16 @@ export default function AdminPanel() {
       if (!resourceBody?.data || typeof resourceBody.data !== 'object') {
         throw new Error('The resources API returned an invalid response.');
       }
+      const missingResources = resourceNames.filter(name => !Array.isArray(resourceBody.data[name]));
+      if (missingResources.length) throw new Error(`The console response is incomplete (${missingResources.length} data groups missing).`);
+      if (!isLatestRequest(dataSyncGenerationRef.current, generation)) return;
       const db: Record<string, any[]> = Object.fromEntries(
         resourceNames.map(name => [name, Array.isArray(resourceBody.data[name]) ? resourceBody.data[name] : []])
       );
-      const requestRes = await apiFetch('/api/requests').catch(() => ({ ok: false } as Response));
-      const supportRes = await apiFetch('/api/support').catch(() => ({ ok: false } as Response));
-      const ivRes = await apiFetch('/api/interviews').catch(() => ({ ok: false } as Response));
+      const requestRes = await apiFetch('/api/requests', { signal: controller.signal }).catch(() => ({ ok: false } as Response));
+      const supportRes = await apiFetch('/api/support', { signal: controller.signal }).catch(() => ({ ok: false } as Response));
+      const ivRes = await apiFetch('/api/interviews', { signal: controller.signal }).catch(() => ({ ok: false } as Response));
+      if (!isLatestRequest(dataSyncGenerationRef.current, generation)) return;
 
       // organizations, client_profiles, audit_logs and matches used to be
       // read straight from the tables here with the anon key. These
@@ -600,6 +673,7 @@ export default function AdminPanel() {
         setDocuments(db.documents || []);
         setSupportTickets(supportApiBody.tickets || db.supportTickets || []);
         setSupportMessages(supportApiBody.messages || db.supportMessages || []);
+        setInterviews(Array.isArray(db.interviews) ? db.interviews : []);
         setAssessments(db.assessments || []);
         setAssessmentCategories(db.assessmentCategories || []);
         setAssessmentQuestions(db.assessmentQuestions || []);
@@ -611,6 +685,8 @@ export default function AdminPanel() {
         setSkillAssessments(db.assessments || []);
         setTalentSkillAssessments(db.talentSkillAssessments || []);
         setWorkSimulationTasks(db.workSimulationTasks || []);
+        dispatchWorkspaceLoad({ type: 'success' });
+        setLastSyncedAt(new Date());
 
         // CRITICAL: keep selectedTalent in sync with the latest DB state.
         // This prevents the poll from resetting the vetting stage to the old value.
@@ -634,21 +710,24 @@ export default function AdminPanel() {
           return { ...freshMatch, vettingPipeline: localPipeline || dbPipeline };
         });
       if (!ivRes.ok) {
-        const errText = await ivRes.text();
-        alert(`API /api/interviews failed! Status: ${ivRes.status}. Error: ${errText}`);
-        console.error('API /api/interviews failed', errText);
+        console.error('[admin] interview refresh failed; keeping the scoped resource snapshot', ivRes.status);
+        dispatchWorkspaceLoad({ type: 'failure', error: 'Interview records could not be refreshed. The latest available snapshot is still shown.' });
       }
       
       if (ivRes.ok) {
         const ivData = await ivRes.json();
         setInterviews(Array.isArray(ivData) ? ivData : []);
       }
-    } catch (e) {
+    } catch (e: any) {
+      if (!isLatestRequest(dataSyncGenerationRef.current, generation)) return;
       console.error('Failed to sync DB', e);
+      if (e?.name !== 'AbortError') dispatchWorkspaceLoad({ type: 'failure', error: 'Workspace data could not be loaded. Please check your connection and retry.' });
     } finally {
-      setLoading(false);
-      setDataReady(true);
-      if (typeof window !== 'undefined') sessionStorage.setItem('kongila_admin_loaded', 'true');
+      if (isLatestRequest(dataSyncGenerationRef.current, generation)) {
+        setLoading(false);
+
+        if (typeof window !== 'undefined') sessionStorage.setItem('kongila_admin_loaded', 'true');
+      }
     }
   };
 
@@ -656,10 +735,7 @@ export default function AdminPanel() {
     if (typeof window !== 'undefined' && sessionStorage.getItem('kongila_admin_loaded')) {
       setLoading(false);
     }
-    const sessionCheck = Promise.race([
-      supabase.auth.getSession(),
-      new Promise<any>(resolve => setTimeout(() => resolve({ data: { session: null } }), 5000))
-    ]);
+    const sessionCheck = supabase.auth.getSession();
 
     sessionCheck.then(async ({ data: { session } }) => {
       try {
@@ -729,6 +805,9 @@ export default function AdminPanel() {
           })();
         }, 0);
       } else if (event === 'SIGNED_OUT') {
+        dataSyncAbortRef.current?.abort();
+        dataSyncGenerationRef.current += 1;
+        dispatchWorkspaceLoad({ type: 'reset' });
         setIsAuthenticated(false);
         setCurrentRole('');
         setCurrentPermissions([]);
@@ -737,7 +816,11 @@ export default function AdminPanel() {
       }
     });
 
-    return () => authListener.subscription.unsubscribe();
+    return () => {
+      dataSyncAbortRef.current?.abort();
+      dataSyncGenerationRef.current += 1;
+      authListener.subscription.unsubscribe();
+    };
   }, []);
 
   // Do not call protected APIs until authentication has completed. Previously
@@ -1157,6 +1240,12 @@ export default function AdminPanel() {
   useEffect(() => {
     if (activeTab === 'notifications' && isAuthenticated) loadAdminNotifications();
   }, [activeTab, isAuthenticated]);
+
+  // And once on sign-in, so the badge in the top bar has something to show
+  // before somebody opens the tab it counts.
+  useEffect(() => {
+    if (isAuthenticated) void loadAdminNotifications();
+  }, [isAuthenticated]);
 
   // Refresh the offer queue when its tab is opened. It is not part of the
   // four-second whole-database poll, so it does not add to that load.
@@ -2578,9 +2667,6 @@ export default function AdminPanel() {
      r.clientName?.toLowerCase().includes(requestSearchQuery.toLowerCase()))
   );
 
-  const filteredOrganizations = organizations.filter(org => 
-    org.name.toLowerCase().includes(clientSearchQuery.toLowerCase())
-  );
   const filteredTickets = supportTickets.filter(t => {
     const matchStatus = ticketFilter === 'All' || t.status === ticketFilter;
     const matchPriority = priorityFilter === 'All' || t.priority === priorityFilter;
@@ -2588,6 +2674,64 @@ export default function AdminPanel() {
   });
   const filteredContracts = contractFilter === 'All' ? contracts : contracts.filter(c => c.status === contractFilter);
   const filteredDocs = docFilter === 'All' ? documents : documents.filter(d => d.status === docFilter);
+
+  /**
+   * The operators a request can belong to.
+   *
+   * Read from the users already loaded rather than a second call. isAdminRole
+   * rather than a list of role names, so a role added by the super admin
+   * appears here without this file being edited.
+   */
+  const operatorDirectory = React.useMemo(
+    () => users
+      .filter((user: any) => isAdminRole(user.role))
+      .map((user: any) => ({ id: String(user.id), name: user.name, email: user.email }))
+      .sort((a, b) => String(a.name || a.email || '').localeCompare(String(b.name || b.email || ''))),
+    [users]
+  );
+
+  /**
+   * The vetting pipeline's stage names, in order.
+   *
+   * Derived from VETTING_STAGES rather than written out again, so the
+   * pipeline has exactly one definition and a stage added there appears in
+   * the filter without anybody remembering to add it here.
+   */
+  const VETTING_STAGE_NAMES = React.useMemo(
+    () => VETTING_STAGES.map(stage => stage.name as string),
+    []
+  );
+
+  /**
+   * Who a candidate can be assigned to.
+   *
+   * The same rule the assignment prompt uses, so the filter offers exactly
+   * the people who can appear in the Talent manager column.
+   */
+  const talentManagerDirectory = React.useMemo(
+    () => (users as any[])
+      .filter(isTalentManagerAssignable)
+      .map((user: any) => ({ id: String(user.id), name: user.name, email: user.email }))
+      .sort((a, b) => String(a.name || a.email || '').localeCompare(String(b.name || b.email || ''))),
+    [users]
+  );
+
+  /**
+   * A filter arriving from somewhere else has done its job once the screen
+   * has read it, so the parameters are dropped from the URL.
+   *
+   * Left in place, the address bar would go on describing a filtered view
+   * after the operator changed the filter — and a refresh would put the
+   * old one back under them. The tab itself stays, so the link is still
+   * the screen they were sent to.
+   */
+  const clearFilterQuery = React.useCallback(() => {
+    void router.replace(
+      { pathname: '/', query: { tab: activeTab } },
+      undefined,
+      { shallow: true, scroll: false }
+    );
+  }, [router, activeTab]);
 
   const clientUsers = users.filter(u => u.role === 'client');
   const talentUsers = users.filter(u => u.role === 'talent');
@@ -2647,19 +2791,21 @@ export default function AdminPanel() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, payrollPeriod]);
 
-  // Never hide the sign-in screen behind the data loader. If there is no
-  // verified session, the user must be able to authenticate even when an API
-  // request is slow or unavailable.
-  if (authChecking || (isAuthenticated && loading && !dataReady)) {
-    return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh', background: 'var(--bg-primary)' }}>
-        <div style={{ textAlign: 'center' }}>
-          <div style={{ fontSize: '32px', marginBottom: '12px', animation: 'spin 1s linear infinite', display: 'inline-block' }}>⚙️</div>
-        <KongilaLoader text="Loading Admin Console..." />
-        </div>
-      </div>
-    );
-  }
+  /*
+   * The loading checks used to sit here, in the middle of the component,
+   * above roughly forty hooks.
+   *
+   * React counts hooks by call order, so a component that returns early
+   * before some of them runs a different number of hooks on the render
+   * before data arrives than on the render after. While every hook happened
+   * to sit above this line the mistake stayed invisible; adding one below it
+   * turned it into "Rendered more hooks than during the previous render",
+   * which takes the whole screen down.
+   *
+   * They now live with the other render checks, after every hook, further
+   * down. The order there still puts the sign-in screen ahead of the data
+   * loader, so a slow or unavailable API can never hide it.
+   */
 
   // ── PAYROLL ────────────────────────────────────────────────────────────────
   //
@@ -2841,152 +2987,71 @@ export default function AdminPanel() {
     switch (activeTab) {
 
       // ── OFFER QUEUE ────────────────────────────────────────────────────────
+      //
+      // A stack of small cards became an operations centre: live counts per
+      // bucket, filters, search, pagination, and a full-page review
+      // workspace in place of four buttons under a two-line summary. The
+      // money also reads correctly now — it used to print "$X per month"
+      // whatever the service line, so a project fee and an annual salary
+      // both came out as monthly rates.
       case 'offers': return (
-        <div>
-          <div className="page-header">
-            <div>
-              <h1 className="page-title">Offer Queue</h1>
-              <p className="page-subtitle">
-                Offers from clients, through Kongila's approval to the candidate, and on to the
-                contract. An accepted offer is where its contract is prepared.
-              </p>
-            </div>
-            <button onClick={loadOffers} className="btn-secondary">
-              {offersLoading ? 'Refreshing...' : 'Refresh'}
-            </button>
-          </div>
-
-          {offers.length === 0 ? (
-            <div style={{ padding: '32px', textAlign: 'center', color: '#64748B' }}>
-              {offersLoading ? 'Loading offers...' : 'No offers waiting. Submitted offers appear here.'}
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              {offers.map((offer: any) => (
-                <div key={offer.id} style={{
-                  background: '#fff',
-                  border: offer.isOverdue ? '1px solid rgba(185,28,28,0.4)' : '1px solid rgba(15,23,42,0.1)',
-                  borderRadius: '14px',
-                  padding: '18px 20px'
-                }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '16px', flexWrap: 'wrap' }}>
-                    <div>
-                      <div style={{ fontWeight: 800, fontSize: '15px', color: '#0F172A' }}>
-                        {offer.talentName} for {offer.role_title}
-                      </div>
-                      <div style={{ fontSize: '13px', color: '#475569', marginTop: '4px' }}>
-                        {offer.clientName} · {offer.service_type} · ${Number(offer.proposed_rate_usd || 0).toLocaleString()}
-                        {offer.payment_period === 'weekly' ? ' per week' : ' per month'}
-                      </div>
-                      {offer.client_note_to_admin && (
-                        <div style={{ fontSize: '12px', color: '#64748B', marginTop: '6px', fontStyle: 'italic' }}>
-                          Client note: {offer.client_note_to_admin}
-                        </div>
-                      )}
-                      {offer.talent_response_deadline && (
-                        <div style={{ fontSize: '12px', marginTop: '6px', fontWeight: 700, color: offer.isOverdue ? '#B91C1C' : '#64748B' }}>
-                          {offer.isOverdue ? 'Response overdue since ' : 'Candidate must respond by '}
-                          {new Date(offer.talent_response_deadline).toLocaleDateString()}
-                        </div>
-                      )}
-                    </div>
-                    <div style={{ fontSize: '12px', fontWeight: 800, color: '#334155', whiteSpace: 'nowrap' }}>
-                      {String(offer.status).replace(/_/g, ' ')}
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'flex', gap: '8px', marginTop: '14px', flexWrap: 'wrap' }}>
-                    {['submitted', 'revision_requested'].includes(offer.status) && (
-                      <button onClick={() => decideOffer(offer.id, 'approve')} className="btn-secondary">Approve</button>
-                    )}
-                    {['submitted', 'admin_approved', 'revision_requested'].includes(offer.status) && (
-                      <>
-                        <button onClick={() => decideOffer(offer.id, 'send')} className="btn-primary">Send to candidate</button>
-                        <button onClick={async () => {
-                          const note = await promptInApp('What needs changing?', { title: 'Request a revision', placeholder: 'Describe the requested changes', required: true });
-                          if (note?.trim()) await decideOffer(offer.id, 'request_revision', note.trim());
-                        }} className="btn-secondary">Request revision</button>
-                        <button onClick={async () => {
-                          const note = await promptInApp('Why are you declining this offer?', { title: 'Decline offer', placeholder: 'Reason (optional)' });
-                          if (note !== null) await decideOffer(offer.id, 'decline', note.trim() || undefined);
-                        }} className="btn-secondary">Decline</button>
-                      </>
-                    )}
-                    {offer.status === 'sent_to_talent' && (
-                      <span style={{ fontSize: '12px', color: '#64748B' }}>Waiting on the candidate.</span>
-                    )}
-
-                    {/* The candidate has said yes, so the contract is the next
-                        thing that happens. It is prepared here, against the
-                        offer, rather than on a separate screen an operator has
-                        to go and find. */}
-                    {['accepted', 'contract_active'].includes(String(offer.status)) && (
-                      <button
-                        onClick={() => setPreparingOffer(
-                          preparingOffer?.id === offer.id ? null : offer)}
-                        className={preparingOffer?.id === offer.id ? 'btn-secondary' : 'btn-primary'}
-                      >
-                        {preparingOffer?.id === offer.id ? 'Close the contract' : 'Prepare the contract'}
-                      </button>
-                    )}
-                  </div>
-
-                  {preparingOffer?.id === offer.id && (
-                    <div style={{
-                      marginTop: 16, paddingTop: 16, borderTop: '1px solid rgba(15,23,42,0.08)'
-                    }}>
-                      <ContractPreparation
-                        offerId={String(offer.id)}
-                        roleTitle={offer.role_title}
-                        onClose={() => setPreparingOffer(null)}
-                        onExecuted={() => { void loadOffers(); }}
-                      />
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        <OffersWorkspace
+          openOfferId={openOfferId}
+          onOpenOffer={(id: string | null) => {
+            setOpenOfferId(id);
+            // In the URL, so a link in an operations email opens the offer
+            // rather than the queue.
+            void router.push(
+              { pathname: '/', query: id ? { tab: 'offers', offer: id } : { tab: 'offers' } },
+              undefined,
+              { shallow: true, scroll: false }
+            );
+          }}
+        />
       );
-
-      // ── DASHBOARD ──────────────────────────────────────────────────────────
+      // ── DASHBOARD ─────────────────────────────────────────────────────────
+      //
+      // Six metric cards, a cramped audit scroll box and an agent console
+      // became an operations dashboard: what needs attention first and
+      // largest, then the counts grouped by what they are about, then where
+      // work is piled up, then what has actually been happening.
+      //
+      // Every number is counted from a collection this component already
+      // holds. The audit trail and the agent console are the existing ones,
+      // passed down rather than rebuilt, so nothing about them changes
+      // except the room they get.
       case 'overview': return (
-        <div>
-          <div className="page-header">
-            <div>
-              <h1 className="page-title">Dashboard</h1>
-              <p className="page-subtitle">Platform overview — MRR, talent activity, audit trail, and agent console.</p>
-            </div>
-            <div style={{ fontSize: '12px', color: 'var(--text-muted)', background: 'var(--bg-tertiary)', border: '1px solid var(--border-glass)', borderRadius: '8px', padding: '6px 14px' }}>
-              ● Live sync every 4s
-            </div>
-          </div>
-
-          <div className="stats-card-grid" style={{ gridTemplateColumns: 'repeat(6, 1fr)' }}>
-            {[
-              { label: 'Total Talents', val: talents.length, sub: `${activeTalentCount} active`, color: 'var(--accent-cyan)' },
-              { label: 'Contract Value', val: formatCurrency(mrrTotal), sub: `${metrics.activeContractCount} active contracts`, color: 'var(--accent-green)' },
-              { label: 'Active Contracts', val: contracts.filter(c => c.status === 'Signed' || c.status === 'Active').length, sub: 'Running now', color: 'var(--kongila-blue)' },
-              { label: 'Open Requests', val: requests.filter(r => r.status === 'New Request').length, sub: `${requests.length} total`, color: 'var(--accent-gold)' },
-              { label: 'Interviews', val: interviews.filter(iv => iv.status === 'Scheduled').length, sub: 'Scheduled', color: '#7C3AED' },
-              { label: 'Support Tickets', val: supportTickets.filter(t => t.status === 'Open' || t.status === 'In Progress').length, sub: 'Open / Active', color: 'var(--accent-magenta)' },
-            ].map(({ label, val, sub, color }) => (
-              <GlassCard key={label}>
-                <div style={{ fontSize: '11px', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{label}</div>
-                <div style={{ fontSize: '26px', fontWeight: 700, color, marginTop: '6px', letterSpacing: '-0.02em' }}>{val}</div>
-                <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>{sub}</div>
-              </GlassCard>
-            ))}
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '24px', marginBottom: '24px' }}>
+        <AdminDashboard
+          data={{
+            talents, requests, matches, contracts, interviews,
+            offers, supportTickets, documents, organizations, invoices
+          }}
+          loading={loading || isRefreshingResourceData}
+          error={dataLoadError}
+          onRetry={() => void syncFromDb()}
+          onNavigate={(tab: string, query?: Record<string, string>) => {
+            setActiveTabState(tab as AdminTab);
+            void router.push(
+              { pathname: '/', query: { tab, ...(query || {}) } },
+              undefined,
+              { shallow: true, scroll: false }
+            );
+          }}
+          operatorName={operatorDirectory.find(o => o.id === currentAdminId)?.name}
+          lastUpdated={lastSyncedAt}
+          auditLogs={auditLogs}
+          agentLogs={agentLogs}
+          quickActions={[
+            ...(can('contracts.manage') ? [{ label: '+ New contract', onClick: () => { setActiveTab('contracts'); setShowContractModal(true); } }] : []),
+            ...(canSeeTab('compliance') ? [{ label: '+ New compliance doc', onClick: () => { setActiveTab('compliance'); setShowDocModal(true); } }] : []),
+            ...(canSeeTab('assessments') ? [{ label: '+ New assessment', onClick: () => { setActiveTab('assessments'); setShowAssessmentModal(true); } }] : [])
+          ]}
+          renderAuditTrail={() => (
             <GlassCard>
-              <h3 style={{ fontSize: '15px', fontWeight: 600, marginBottom: '16px' }}>Master Audit Trail</h3>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', maxHeight: '320px', overflowY: 'auto' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', maxHeight: '420px', overflowY: 'auto' }}>
                 {auditLogs.length === 0 ? (
-                  <p style={{ color: 'var(--text-muted)', fontSize: '13px' }}>No audit entries yet.</p>
-                ) : auditLogs.slice(0, 20).map(log => (
+                  <p style={{ color: 'var(--text-muted)', fontSize: '13px', margin: 0 }}>No audit entries yet.</p>
+                ) : auditLogs.slice(0, 30).map(log => (
                   <div key={log.id} style={{ borderBottom: '1px solid var(--border-glass)', paddingBottom: '10px', display: 'flex', gap: '10px', fontSize: '12px' }}>
                     <span style={{ color: 'var(--kongila-blue)', fontWeight: 700, flexShrink: 0 }}>[{log.actor}]</span>
                     <div style={{ flexGrow: 1 }}>
@@ -2997,16 +3062,15 @@ export default function AdminPanel() {
                 ))}
               </div>
             </GlassCard>
-
+          )}
+          renderAgentConsole={() => (
             <div className="agent-terminal">
               <div className="terminal-header">
                 <div className="terminal-dots"><div className="dot dot-red" /><div className="dot dot-yellow" /><div className="dot dot-green" /></div>
-                <span style={{ fontSize: '10px', color: '#64748b', fontWeight: 700 }}>LIVE AGENT CONSOLE</span>
+                <span style={{ fontSize: '10px', color: '#64748b', fontWeight: 700 }}>AGENT CONSOLE</span>
               </div>
               <div className="terminal-body">
-                {agentLogs.length === 0 ? (
-                  <div style={{ color: '#64748b', fontSize: '11px' }}>Awaiting agent activity...</div>
-                ) : agentLogs.slice(0, 20).map(log => (
+                {agentLogs.slice(0, 20).map(log => (
                   <div key={log.id} className="log-entry">
                     <span className="log-time">[{log.timestamp}]</span>
                     <div style={{ flexGrow: 1 }}>
@@ -3017,357 +3081,110 @@ export default function AdminPanel() {
                 ))}
               </div>
             </div>
-          </div>
-
-          {/* Quick Actions */}
-          <GlassCard>
-            <h3 style={{ fontSize: '15px', fontWeight: 600, marginBottom: '16px' }}>Quick Actions</h3>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
-              {[
-                { label: '+ New Contract', tab: 'contracts', action: () => { setActiveTab('contracts'); setShowContractModal(true); } },
-                { label: '+ New Compliance Doc', tab: 'compliance', action: () => { setActiveTab('compliance'); setShowDocModal(true); } },
-                { label: '+ New Assessment', tab: 'assessments', action: () => { setActiveTab('assessments'); setShowAssessmentModal(true); } },
-                { label: 'View Hiring Requests', tab: 'hiring-requests', action: () => setActiveTab('hiring-requests') },
-                { label: 'Support Center', tab: 'support', action: () => setActiveTab('support') },
-              ].map(({ label, action }) => (
-                <button key={label} onClick={action} className="btn-primary" style={{ height: '36px', padding: '0 16px', fontSize: '13px', borderRadius: '8px' }}>{label}</button>
-              ))}
-            </div>
-          </GlassCard>
-        </div>
+          )}
+        />
       );
 
-      // ── TALENT PIPELINE ────────────────────────────────────────────────────
+      // ── TALENT PIPELINE ───────────────────────────────────────────────────
+      //
+      // The table this replaces filtered on `vettingStatus` through five
+      // chips, two of which ('Pending', 'Review') were not statuses the
+      // platform uses, so they matched nothing — while Matched and Deployed
+      // had no chip at all, putting every placed candidate out of reach of
+      // the filter row. Nothing on a row said who owned the candidate.
+      //
+      // The statuses offered now come from TALENT_STATUSES, which owns the
+      // transitions between them as well.
       case 'talent-pipeline': return (
-        <div>
-          <div className="page-header">
-            <div>
-              <h1 className="page-title">Talent Pipeline</h1>
-              <p className="page-subtitle">All registered talent — vetting status, grade, profiles, and details.</p>
-            </div>
-          </div>
-
-          {/* Asks before a candidate is forgotten, and shows nothing when
-              every candidate already has an owner. */}
-          <UnassignedTalentPrompt
-            talents={talents}
-            users={users as any}
-            onAssigned={syncFromDb}
-          />
-          <div style={{ display: 'flex', gap: '12px', marginBottom: '20px', flexWrap: 'wrap', alignItems: 'center' }}>
-            <input 
-                  type="text" 
-                  placeholder="Search by name, title, or tags..." 
-                  value={talentSearchQuery} 
-                  onChange={(e) => setTalentSearchQuery(e.target.value)}
-                  style={{ padding: '8px 16px', borderRadius: '999px', border: '1px solid var(--border-glass)', background: 'var(--bg-tertiary)', color: 'var(--text-primary)', outline: 'none', minWidth: '250px', fontSize: '13px' }} 
-                />
-                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                  {['All', 'Applied', 'Pending', 'Review', 'Vetted'].map(f => (
-                    <button key={f} onClick={() => setTalentFilter(f)} style={{ padding: '6px 16px', borderRadius: '999px', border: `1px solid ${talentFilter === f ? 'var(--kongila-blue)' : 'var(--border-glass)'}`, background: talentFilter === f ? 'var(--kongila-blue-glow)' : 'var(--bg-secondary)', color: talentFilter === f ? 'var(--kongila-blue)' : 'var(--text-secondary)', fontWeight: talentFilter === f ? 600 : 400, fontSize: '13px', cursor: 'pointer', transition: 'all 0.2s' }}>{f}</button>
-                  ))}
-                </div>
-                <span style={{ marginLeft: 'auto', fontSize: '12px', color: 'var(--text-muted)' }}>{filteredTalents.length} talent{filteredTalents.length !== 1 ? 's' : ''}</span>
-              </div>
-              <div className="table-container">
-              <table className="custom-table">
-                <thead>
-                  <tr>
-                    {['Talent', 'Title', 'Grade', 'Status', 'Exp', 'Rate/mo'].map(h => <th key={h}>{h}</th>)}
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredTalents.length === 0 ? (
-                    <tr><td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '32px' }}>No talent matching this filter.</td></tr>
-                  ) : filteredTalents.map(t => (
-                    <tr key={t.id} onClick={() => router.push(`/talents/${t.id}`)} style={{ cursor: 'pointer' }}>
-                      <td>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                          {t.avatar ? <img src={t.avatar} alt="" style={{ width: '32px', height: '32px', borderRadius: '50%', objectFit: 'cover', flexShrink: 0 }} /> : <div style={{ width: '32px', height: '32px', borderRadius: '50%', background: 'var(--bg-tertiary)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '13px', flexShrink: 0 }}>👤</div>}
-                          <div>
-                            <div style={{ fontWeight: 600, fontSize: '13px' }}>{t.name}</div>
-                            <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{t.timezone}</div>
-                          </div>
-                        </div>
-                      </td>
-                      <td style={{ fontSize: '12px' }}>{t.title}</td>
-                      <td><span style={{ fontWeight: 800, fontSize: '14px', color: getGradeColor(t.grade || '') }}>{t.grade || '—'}</span></td>
-                      <td><Chip label={t.vettingStatus} /></td>
-                      <td style={{ fontSize: '12px' }}>{t.experienceYears}y</td>
-                      <td style={{ fontSize: '12px', fontWeight: 600 }}>{t.salaryExpectation ? formatCurrency(t.salaryExpectation) : '—'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+        <TalentPipelineWorkspace
+          talents={talents}
+          managers={talentManagerDirectory}
+          stages={VETTING_STAGE_NAMES}
+          loading={loading || isRefreshingResourceData}
+          error={dataLoadError}
+          onReload={syncFromDb}
+          onOpenTalent={(talent: any) => router.push({
+            pathname: `/talents/${talent.id}`,
+            // So Back returns to the list they were reading, with their
+            // filters still on it.
+            query: { from: router.asPath }
+          })}
+          renderUnassignedPrompt={() => (
+            <UnassignedTalentPrompt
+              talents={talents}
+              users={users as any}
+              onAssigned={syncFromDb}
+            />
+          )}
+          formatMoney={formatCurrency}
+          urlQuery={router.query}
+          onQueryConsumed={clearFilterQuery}
+        />
       );
 
       // ── CLIENT PIPELINE ────────────────────────────────────────────────────
-      case 'client-pipeline': {
-        const adminUsers = users.filter(u => u.role === 'admin' || u.role === 'ops_manager');
-        return (
-        <div>
-          <div className="page-header" style={{ marginBottom: '24px' }}>
-            <div>
-              <h1 className="page-title">Client Management</h1>
-              <p className="page-subtitle">All registered client organizations — contracts, requests, billing, and CRM.</p>
-            </div>
-            <div style={{ display: 'flex', gap: '12px' }}>
-              <button className="btn-secondary" style={{ padding: '8px 16px', borderRadius: '8px', fontSize: '13px' }}>Export CSV</button>
-            </div>
-          </div>
-          <div style={{ display: 'flex', gap: '12px', marginBottom: '20px', alignItems: 'center' }}>
-            <input 
-                  type="text" 
-                  placeholder="Search organizations..." 
-                  value={clientSearchQuery} 
-                  onChange={(e) => setClientSearchQuery(e.target.value)}
-                  style={{ padding: '8px 16px', borderRadius: '999px', border: '1px solid var(--border-glass)', background: 'var(--bg-tertiary)', color: 'var(--text-primary)', outline: 'none', minWidth: '300px', fontSize: '13px' }} 
-                />
-            <select className="kongila-input" style={{ padding: '8px 16px', borderRadius: '999px', width: 'auto' }}>
-              <option value="All">All Statuses</option>
-              <option value="Active">Active</option>
-              <option value="At Risk">At Risk</option>
-              <option value="Inactive">Inactive</option>
-            </select>
-            <select className="kongila-input" style={{ padding: '8px 16px', borderRadius: '999px', width: 'auto' }}>
-              <option value="All">All Account Managers</option>
-              {adminUsers.map(u => (
-                <option key={u.id} value={u.id}>{u.name || u.email}</option>
-              ))}
-            </select>
-          </div>
-          
-          <GlassCard style={{ padding: 0, overflow: 'hidden' }}>
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
-                <thead>
-                  <tr style={{ borderBottom: '1px solid var(--border-glass)', background: 'var(--bg-tertiary)' }}>
-                    <th style={{ padding: '16px', fontWeight: 600, color: 'var(--text-secondary)' }}>Organization</th>
-                    <th style={{ padding: '16px', fontWeight: 600, color: 'var(--text-secondary)' }}>Contact</th>
-                    <th style={{ padding: '16px', fontWeight: 600, color: 'var(--text-secondary)' }}>Account Manager</th>
-                    <th style={{ padding: '16px', fontWeight: 600, color: 'var(--text-secondary)' }}>Active Hires</th>
-                    <th style={{ padding: '16px', fontWeight: 600, color: 'var(--text-secondary)' }}>Monthly Rev.</th>
-                    <th style={{ padding: '16px', fontWeight: 600, color: 'var(--text-secondary)' }}>Health</th>
-                    <th style={{ padding: '16px', fontWeight: 600, color: 'var(--text-secondary)' }}>Last Activity</th>
-                    <th style={{ padding: '16px', fontWeight: 600, color: 'var(--text-secondary)' }}></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredOrganizations.map(org => {
-                    const orgClients = clientProfiles.filter(cp => cp.organizationId === org.id);
-                    const orgUserIds = orgClients.map(cp => cp.userId);
-                    const orgContracts = contracts.filter(c => orgUserIds.includes(c.clientId) || c.clientName === org.name);
-                    const activeContracts = orgContracts.filter(c => c.status === 'Signed' || c.status === 'Active');
-                    const isAtRisk = org.status === 'At Risk' || (org.healthScore && org.healthScore < 75);
-                    return (
-                      <tr key={org.id} style={{ borderBottom: '1px solid var(--border-glass)' }}>
-                        <td style={{ padding: '16px' }}>
-                          <div style={{ fontWeight: 600 }}>{org.name}</div>
-                          <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>ID: {org.id.split('-')[0]}...</div>
-                        </td>
-                        <td style={{ padding: '16px' }}>
-                          <div>{org.contact_email || org.contactEmail || 'N/A'}</div>
-                          <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{org.contact_phone || org.contactPhone || ''}</div>
-                        </td>
-                        <td style={{ padding: '16px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            <div style={{ width: '20px', height: '20px', borderRadius: '50%', background: 'var(--bg-elevated)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px' }}>
-                              {((adminUsers.find(u => u.id === org.account_manager_id)?.name || adminUsers.find(u => u.id === org.account_manager_id)?.email) || 'A')[0]}
-                            </div>
-                            <span>{adminUsers.find(u => u.id === org.account_manager_id)?.name || adminUsers.find(u => u.id === org.account_manager_id)?.email || 'Unassigned'}</span>
-                          </div>
-                        </td>
-                        <td style={{ padding: '16px', fontWeight: 600, color: activeContracts.length > 0 ? 'var(--accent-green)' : 'var(--text-secondary)' }}>
-                          {activeContracts.length}
-                        </td>
-                        <td style={{ padding: '16px', fontWeight: 600 }}>
-                          {formatCurrency(org.monthlyRevenue || 0)}
-                        </td>
-                        <td style={{ padding: '16px' }}>
-                          <span style={{ 
-                            background: isAtRisk ? 'rgba(239, 68, 68, 0.1)' : 'rgba(16, 185, 129, 0.1)', 
-                            color: isAtRisk ? '#EF4444' : '#10B981', 
-                            padding: '4px 10px', 
-                            borderRadius: '999px', 
-                            fontSize: '11px', 
-                            fontWeight: 600 
-                          }}>
-                            {org.healthScore || 100} — {isAtRisk ? 'At Risk' : 'Healthy'}
-                          </span>
-                        </td>
-                        <td style={{ padding: '16px', fontSize: '12px', color: 'var(--text-secondary)' }}>
-                          {formatDate(org.lastActivityAt || org.created_at)}
-                        </td>
-                        <td style={{ padding: '16px', textAlign: 'right' }}>
-                          <button onClick={() => router.push(`/clients/${org.id}`)} className="btn-secondary" style={{ padding: '6px 12px', fontSize: '12px', borderRadius: '6px' }}>View CRM</button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {filteredOrganizations.length === 0 && (
-                    <tr>
-                      <td colSpan={8} style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                        No client organizations matching criteria.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </GlassCard>
-        </div>
-        );
-      }
+      // ── CLIENT PIPELINE ───────────────────────────────────────────────────
+      //
+      // Three of the old table's seven columns were not real: Monthly Rev.
+      // read org.monthlyRevenue against a column organizations does not
+      // have, Health read org.healthScore the same way so every company
+      // scored 100, and Last Activity fell back to created_at. Two of the
+      // three filters had no value and no onChange, and Export CSV had no
+      // handler.
+      //
+      // /api/clients already computed the real figures, scoped per operator.
+      // The tab simply was not using it.
+      case 'client-pipeline': return (
+        <ClientPipelineWorkspace
+          permissions={currentPermissions}
+          formatMoney={formatCurrency}
+          onOpenClient={(client: any) => router.push({
+            pathname: `/clients/${client.id}`,
+            query: { from: router.asPath }
+          })}
+          onNavigate={(tab: string, query?: Record<string, string>) => {
+            setActiveTabState(tab as AdminTab);
+            void router.push(
+              { pathname: '/', query: { tab, ...(query || {}) } },
+              undefined,
+              { shallow: true, scroll: false }
+            );
+          }}
+          urlQuery={router.query}
+          onQueryConsumed={clearFilterQuery}
+        />
+      );
 
-      // ── SERVICE REQUESTS (KANBAN PIPELINE) ────────────────────────────────────────────────────
-      case 'hiring-requests': {
-        // Calculate SLA for a request
-        const getSLA = (createdAt: string) => {
-          const created = new Date(createdAt).getTime();
-          const now = new Date().getTime();
-          const hoursElapsed = (now - created) / (1000 * 60 * 60);
-          return { hoursElapsed: hoursElapsed.toFixed(1), isBreached: hoursElapsed > 48, isAtRisk: hoursElapsed > 36 };
-        };
-
-        const urgentFilterActive = requestFilter === 'Urgent';
-
-        const kanbanRequests = requests.filter(r => {
-          const matchesSearch = r.serviceType?.toLowerCase().includes(requestSearchQuery.toLowerCase()) || r.clientName?.toLowerCase().includes(requestSearchQuery.toLowerCase());
-          if (!matchesSearch) return false;
-          if (urgentFilterActive) {
-            const sla = getSLA(r.createdAt);
-            return r.urgency === 'ASAP' || sla.isBreached || sla.isAtRisk;
-          }
-          return true;
-        });
-
-        // Onboarding is the terminal working stage: a request reaches it once
-        // the contract is signed. It was missing, so any request moved there
-        // vanished from the board entirely.
-        const columns = ['New Request', 'Reviewing', 'Sourcing Talent', 'Candidates Ready', 'Client Interview', 'Offer Accepted', 'Onboarding'];
-
-        return (
-          <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
-            <div className="page-header" style={{ marginBottom: '24px', flexShrink: 0 }}>
-              <div>
-                <h1 className="page-title">Service Requests Pipeline</h1>
-                <p className="page-subtitle">Cross-client operational view. Prioritize by urgency and SLA.</p>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', gap: '12px', marginBottom: '20px', flexWrap: 'wrap', alignItems: 'center', flexShrink: 0 }}>
-              <input 
-                type="text" 
-                placeholder="Search by role or client..." 
-                value={requestSearchQuery} 
-                onChange={(e) => setRequestSearchQuery(e.target.value)}
-                style={{ padding: '8px 16px', borderRadius: '999px', border: '1px solid var(--border-glass)', background: 'var(--bg-tertiary)', color: 'var(--text-primary)', outline: 'none', minWidth: '250px', fontSize: '13px' }} 
-              />
-              <button 
-                onClick={() => setRequestFilter(requestFilter === 'Urgent' ? 'All' : 'Urgent')} 
-                style={{ 
-                  padding: '8px 16px', borderRadius: '999px', 
-                  border: `1px solid ${requestFilter === 'Urgent' ? '#EF4444' : 'var(--border-glass)'}`, 
-                  background: requestFilter === 'Urgent' ? 'rgba(239, 68, 68, 0.1)' : 'var(--bg-secondary)', 
-                  color: requestFilter === 'Urgent' ? '#EF4444' : 'var(--text-secondary)', 
-                  fontWeight: requestFilter === 'Urgent' ? 600 : 400, 
-                  fontSize: '12px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' 
-                }}>
-                <span style={{ fontSize: '14px' }}>🚨</span> {requestFilter === 'Urgent' ? 'Viewing Urgent/Overdue' : 'Filter Urgent/Overdue'}
-              </button>
-            </div>
-
-            <div style={{ display: 'flex', gap: '16px', overflowX: 'auto', paddingBottom: '16px', flex: 1 }}>
-              {columns.map(colStatus => {
-                const colRequests = kanbanRequests.filter(r => r.status === colStatus)
-                  .sort((a, b) => {
-                    // Sort by urgency first, then SLA elapsed
-                    if (a.urgency === 'ASAP' && b.urgency !== 'ASAP') return -1;
-                    if (b.urgency === 'ASAP' && a.urgency !== 'ASAP') return 1;
-                    return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-                  });
-
-                return (
-                  <div key={colStatus} style={{ minWidth: '320px', maxWidth: '320px', background: 'var(--bg-secondary)', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px', border: '1px solid var(--border-glass)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                      <h3 style={{ fontSize: '14px', fontWeight: 600, margin: 0 }}>{colStatus}</h3>
-                      <span style={{ background: 'var(--bg-tertiary)', padding: '2px 8px', borderRadius: '999px', fontSize: '11px', fontWeight: 600 }}>{colRequests.length}</span>
-                    </div>
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', overflowY: 'auto', flex: 1, paddingRight: '4px' }}>
-                      {colRequests.length === 0 ? (
-                        <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '12px', border: '1px dashed var(--border-glass)', borderRadius: '8px' }}>
-                          No requests
-                        </div>
-                      ) : (
-                        colRequests.map(req => {
-                          const sla = getSLA(req.createdAt);
-                          const isASAP = req.urgency === 'ASAP';
-                          return (
-                            <div 
-                              key={req.id} 
-                              onClick={() => router.push(`/requests/${req.id}`)}
-                              style={{ 
-                                background: 'var(--bg-primary)', 
-                                border: `1px solid ${isASAP ? 'rgba(239, 68, 68, 0.5)' : 'var(--border-glass)'}`, 
-                                borderRadius: '10px', 
-                                padding: '14px', 
-                                cursor: 'pointer', 
-                                transition: 'transform 0.1s, box-shadow 0.1s',
-                                boxShadow: isASAP ? '0 4px 12px rgba(239, 68, 68, 0.1)' : '0 2px 8px rgba(0,0,0,0.2)'
-                              }}
-                              onMouseEnter={(e) => e.currentTarget.style.transform = 'translateY(-2px)'}
-                              onMouseLeave={(e) => e.currentTarget.style.transform = 'translateY(0)'}
-                            >
-                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '8px' }}>
-                                <div style={{ fontSize: '13px', fontWeight: 700, lineHeight: 1.3, color: isASAP ? '#EF4444' : 'var(--text-primary)' }}>
-                                  {isASAP && '🚩 '}{requestTitle(req as any)}
-                                </div>
-                              </div>
-                              <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '12px' }}>
-                                {req.clientName || 'Unknown Client'}
-                                {/* So a request for several roles is legible
-                                    as one on the board, rather than appearing
-                                    under its first role with nothing to say
-                                    the others exist. */}
-                                {isMultiRoleRequest(req as any) && (
-                                  <> · {requestRoles(req as any).length} roles · {requestHeadcount(req as any)} people</>
-                                )}
-                              </div>
-                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                  <div style={{ width: '20px', height: '20px', borderRadius: '50%', background: 'var(--bg-elevated)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '9px', fontWeight: 700, border: req.assignedAccountManagerId ? '1px solid var(--kongila-blue)' : '1px dashed var(--text-muted)' }}>
-                                    {req.assignedAccountManagerId ? 'AM' : '?'}
-                                  </div>
-                                  <div style={{ width: '20px', height: '20px', borderRadius: '50%', background: 'var(--bg-elevated)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '9px', fontWeight: 700, border: req.assignedTalentManagerId ? '1px solid var(--accent-gold)' : '1px dashed var(--text-muted)' }}>
-                                    {req.assignedTalentManagerId ? 'TM' : '?'}
-                                  </div>
-                                </div>
-                                <div style={{ 
-                                  fontSize: '10px', 
-                                  fontWeight: 600, 
-                                  padding: '2px 6px', 
-                                  borderRadius: '4px',
-                                  background: sla.isBreached ? 'rgba(239, 68, 68, 0.1)' : (sla.isAtRisk ? 'rgba(245, 158, 11, 0.1)' : 'rgba(16, 185, 129, 0.1)'),
-                                  color: sla.isBreached ? '#EF4444' : (sla.isAtRisk ? '#F59E0B' : '#10B981')
-                                }}>
-                                  {sla.hoursElapsed}h
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        );
-      }
+      // ── HIRING REQUESTS ───────────────────────────────────────────────────
+      //
+      // Two views over one set of filters, metric tiles that are themselves
+      // filters, a list with search and bulk actions, and a card that says
+      // how long a request has been in its current lane rather than how old
+      // it is. The board this replaces had seven columns, identical cards
+      // and an hours counter that never stopped, so a request in Onboarding
+      // read as four hundred hours breached.
+      //
+      // No new statuses: the eight the database holds are the eight shown,
+      // and every move goes through /api/requests/status, which owns the
+      // only legal transition table.
+      case 'hiring-requests': return (
+        <HiringRequestsWorkspace
+          requests={requests}
+          loading={loading || isRefreshingResourceData}
+          error={dataLoadError}
+          onReload={syncFromDb}
+          onOpenRequest={(request: any) => router.push({
+            pathname: `/requests/${request.id}`,
+            // So Back lands on the list they were reading rather than on a
+            // default board with their filters gone.
+            query: { from: router.asPath }
+          })}
+          operators={operatorDirectory}
+          permissions={currentPermissions}
+          urlQuery={router.query}
+          onQueryConsumed={clearFilterQuery}
+        />
+      );
 
       // ── INTERVIEWS ────────────────────────────────────────────────────────
       case 'interviews': return (
@@ -3688,7 +3505,7 @@ export default function AdminPanel() {
                                 background: `conic-gradient(${getGradeColor(calc.grade || '')} ${(calc.score ?? 0) * 3.6}deg, var(--border-glass) 0deg)`,
                                 display: 'flex', alignItems: 'center', justifyContent: 'center',
                               }}>
-                                <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: 'var(--bg-card)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+                                <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: 'var(--bg-secondary)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
                                   <span style={{ fontSize: calc.isScored ? '18px' : '11px', fontWeight: 800, color: getGradeColor(calc.grade || '') }}>
                                     {calc.isScored ? calc.score : 'n/a'}
                                   </span>
@@ -4933,19 +4750,15 @@ export default function AdminPanel() {
       );
 
       // ── CONTRACTS ──────────────────────────────────────────────────────────
+      // The whole lifecycle, from an accepted offer with nothing attached
+      // through to an ended engagement. It loads its own data from
+      // /api/contracts/uploads?view=all rather than taking the snapshot's
+      // `contracts` array, which holds only executed ones.
       case 'contracts': return (
-        <ContractsManager
-          contracts={contracts}
-          contractTemplates={contractTemplates}
-          talents={talents}
-          organizations={organizations}
+        <ContractsWorkspace
+          permissions={currentPermissions}
           requests={requests}
           offers={offers}
-          permissions={currentPermissions}
-          auditLogs={auditLogs}
-          setContracts={setContracts}
-          setContractTemplates={setContractTemplates}
-          setAuditLogs={setAuditLogs}
         />
       );
 
@@ -4957,6 +4770,7 @@ export default function AdminPanel() {
         <EngagementsManager
           currentAdminId={currentAdminId}
           permissions={currentPermissions}
+          onNavigate={(tab) => setActiveTab(tab as AdminTab)}
         />
       );
 
@@ -6523,6 +6337,18 @@ export default function AdminPanel() {
           </svg>
         );
       case 'offers':
+      case 'engagements':
+        // A briefcase: the work itself, as opposed to the paperwork.
+        // renderSidebarIcon falls through for an unknown key, so Active
+        // Work rendered with no glyph and its label sat where everyone
+        // else's icon is.
+        return (
+          <svg {...props}>
+            <rect x="2" y="7" width="20" height="14" rx="2" />
+            <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16" />
+            <path d="M2 13h20" />
+          </svg>
+        );
       case 'contracts':
         return (
           <svg {...props}>
@@ -6637,79 +6463,64 @@ export default function AdminPanel() {
     }
   };
 
+  /**
+   * The badge on each tab.
+   *
+   * Computed once here rather than inside the sidebar, because every count
+   * comes from a collection this component already holds and passing the
+   * collections down would mean the nav re-rendering on every poll.
+   */
+  const navBadges = React.useMemo(() => ({
+    interviews: interviews.filter((iv: any) => iv.rescheduleRequested).length,
+    support: supportTickets.filter((t: any) => t.status === 'Open').length,
+    'hiring-requests': requests.filter((r: any) => r.status === 'New Request').length,
+    contracts: contracts.filter((c: any) => c.status === 'pending_signatures').length,
+    vetting: talents.filter((t: any) => t.vettingStage === 'Application Under Review').length,
+    matching: matches.filter((m: any) => m.status === 'Draft' || m.status === 'Matched').length,
+    assessments: assessmentResults.filter((r: any) => r.passed == null).length,
+    offers: offers.filter((o: any) => String(o.status) === 'submitted').length,
+    compliance: (() => {
+      const vettedCount = talents.filter((t: any) =>
+        t.vettingStatus === 'Vetted' || t.vettingStage === 'Vetted' || t.vettingStage === 'Vetted & Available').length;
+      return documents.filter((d: any) =>
+        d.isMandatory && !d.isHidden && !d.userId
+        && (d.signedByTalentIds?.length || 0) < vettedCount).length;
+    })()
+  }), [interviews, supportTickets, requests, contracts, talents, matches, assessmentResults, offers, documents]);
+
+  /**
+   * What is waiting, for the top bar.
+   *
+   * adminNotifications is already scoped to this operator by the server, so
+   * it needs no filtering by id here.
+   *
+   * There is deliberately no count beside Messages. Nothing in the portal
+   * tracks which admin messages an operator has read, and a badge showing a
+   * number that never goes down is worse than no badge: people learn to
+   * ignore it, and then ignore the one beside it too.
+   */
+  const unreadAdminNotifications = React.useMemo(
+    () => adminNotifications.filter((n: any) => !n.read).length,
+    [adminNotifications]
+  );
+
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
+
+  const signOut = async () => {
+    await supabase.auth.signOut();
+    setIsAuthenticated(false);
+  };
+
   const SidebarContent = () => (
-    <>
-        <div className="sidebar-logo" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '1px' }}>
-          <img src="/images/kongilalogo-cropped.png" alt="Kongila" style={{ width: '140px', height: 'auto', objectFit: 'contain', display: 'block' }} />
-        <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-muted)', letterSpacing: '0.05em', textTransform: 'uppercase' }}>Admin Portal</span>
-      </div>
-
-      <div className="sidebar-menu">
-        {/* KONGILA Section */}
-        <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', padding: '4px 8px 6px', marginTop: '4px' }}>KONGILA</div>
-        {KONGILA_NAV.filter(({ key }) => canSeeTab(key)).map(({ key, label }) => {
-          let badge = 0;
-          if (key === 'interviews') {
-            const rescheduleCount = interviews.filter((iv: any) => iv.rescheduleRequested).length;
-            badge = rescheduleCount > 0 ? rescheduleCount : 0;
-          }
-          else if (key === 'support') badge = supportTickets.filter((t: any) => t.status === 'Open').length;
-          else if (key === 'hiring-requests') badge = requests.filter((r: any) => r.status === 'New Request').length;
-          else if (key === 'contracts') badge = contracts.filter((c: any) => c.status === 'pending_signatures').length;
-          else if (key === 'compliance') {
-            const vettedCount = talents.filter((t: any) => t.vettingStatus === 'Vetted' || t.vettingStage === 'Vetted' || t.vettingStage === 'Vetted & Available').length;
-            badge = documents.filter((d: any) => d.isMandatory && !d.isHidden && !d.userId && (d.signedByTalentIds?.length || 0) < vettedCount).length;
-          }
-          else if (key === 'vetting') badge = talents.filter((t: any) => t.vettingStage === 'Application Under Review').length;
-          else if ((key as string) === 'matching') badge = matches.filter((m: any) => m.status === 'Draft' || m.status === 'Matched').length;
-          else if (key === 'assessments') badge = assessmentResults.filter((r: any) => r.passed == null).length;
-          return (
-            <div key={key} className={`menu-item ${activeTab === key ? 'active' : ''}`} onClick={() => { setActiveTab(key as AdminTab); setMobileSidebarOpen(false); }}>
-              <span style={{ fontSize: '15px', display: 'flex', alignItems: 'center' }}>{renderSidebarIcon(key)}</span>
-              <span style={{ flex: 1 }}>{label}</span>
-              {badge > 0 && <span style={{ background: key === 'interviews' && interviews.some((iv: any) => iv.rescheduleRequested) ? '#EF4444' : 'var(--kongila-blue)', color: '#fff', borderRadius: '10px', padding: '1px 6px', fontSize: '10px', fontWeight: 700 }}>{badge}</span>}
-            </div>
-          );
-        })}
-
-        {/* REMOTAN Section */}
-        <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--accent-teal)', textTransform: 'uppercase', letterSpacing: '0.08em', padding: '12px 8px 6px', marginTop: '8px', borderTop: '1px solid var(--border-glass)' }}>REMOTAN</div>
-        {REMOTAN_NAV.filter(({ key }) => canSeeTab(key)).map(({ key, label }) => (
-          <div key={key} className={`menu-item ${activeTab === key ? 'active' : ''}`} onClick={() => { setActiveTab(key as AdminTab); setMobileSidebarOpen(false); }} style={{ color: activeTab === key ? 'var(--accent-teal)' : undefined, background: activeTab === key ? 'rgba(10,191,188,0.08)' : undefined, borderColor: activeTab === key ? 'rgba(10,191,188,0.2)' : undefined }}>
-            <span style={{ fontSize: '15px', display: 'flex', alignItems: 'center' }}>{renderSidebarIcon(key)}</span>
-            <span>{label}</span>
-          </div>
-        ))}
-      </div>
-
-      <div className="sidebar-footer">
-        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Logged in as</div>
-        {/* Was hardcoded "Super Admin" for everyone, whatever they actually were. */}
-        <div style={{ fontSize: '13px', fontWeight: 600, marginTop: '2px' }}>
-          {ROLE_LABELS[currentRole as keyof typeof ROLE_LABELS] || 'Operator'}
-        </div>
-        <div style={{ fontSize: '11px', color: 'var(--accent-teal)', marginTop: '2px' }}>Kongila + Remotan</div>
-        <button
-          onClick={async () => {
-            await supabase.auth.signOut();
-            setIsAuthenticated(false);
-          }}
-          style={{
-            marginTop: '12px',
-            background: 'none',
-            border: '1px solid rgba(255,255,255,0.1)',
-            color: 'var(--text-secondary)',
-            padding: '6px 12px',
-            borderRadius: '6px',
-            fontSize: '11px',
-            cursor: 'pointer',
-            width: '100%'
-          }}
-        >
-          Sign Out
-        </button>
-      </div>
-    </>
+    <AdminSidebar
+      activeTab={activeTab}
+      onSelect={(key: string) => { setActiveTab(key as AdminTab); setMobileSidebarOpen(false); }}
+      permissions={currentPermissions}
+      badges={navBadges}
+      renderIcon={renderSidebarIcon}
+      roleLabel={ROLE_LABELS[currentRole as keyof typeof ROLE_LABELS] || 'Operator'}
+      onSignOut={signOut}
+    />
   );
 
   // Render check
@@ -6743,15 +6554,23 @@ export default function AdminPanel() {
   }
 
   if (!dataReady) {
+    return <WorkspaceSkeleton title="Loading Admin Console" />;
+  }
+
+  if (!hasLoadedResourceData && dataLoadError) {
     return (
-      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-primary, #0B0F19)' }}>
-        <KongilaLoader text="Loading your workspace..." />
+      <div role="alert" style={{ minHeight: '100vh', display: 'grid', placeContent: 'center', background: 'var(--bg-primary, #F4F7FB)', padding: 24 }}>
+        <section style={{ maxWidth: 560, background: '#fff', border: '1px solid #E2E8F0', borderRadius: 12, padding: 24, color: '#14213D' }}>
+          <MascotNotice state="failed" title="We couldn’t load your workspace" detail="Check your connection and try again. Your records will appear once the server responds." action={<button type="button" className="btn-primary" onClick={() => { void syncFromDb(); }}>Retry loading</button>} />
+        </section>
       </div>
     );
   }
 
   return (
     <div className="app-shell admin-dashboard-shell">
+      {isRefreshingResourceData && hasLoadedResourceData && !dataLoadError && <div role="status" style={{ margin: '8px 18px', color: '#64748B', fontSize: 12 }}>Refreshing workspace data… Current records remain available.</div>}
+      {dataLoadError && hasLoadedResourceData && <div role="status" style={{ margin: '10px 18px', padding: '9px 12px', border: '1px solid #EBCB8A', borderRadius: 8, background: '#FFFAED', color: '#75551A', fontSize: 13 }}>Refresh failed: {dataLoadError} Existing records remain visible. <button type="button" onClick={() => void syncFromDb()} style={{ marginLeft: 6, border: 0, background: 'transparent', color: '#174FB8', fontWeight: 700, cursor: 'pointer' }}>Retry</button></div>}
       <Head>
         <title>Kongila Admin — Dashboard</title>
         <meta name="description" content="Full admin powerhouse managing Kongila and Remotan — vetting, matching, contracts, compliance, support, and payroll." />
@@ -6784,7 +6603,7 @@ export default function AdminPanel() {
 
       {pendingRejection && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.72)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px' }}>
-          <div style={{ width: '100%', maxWidth: '520px', background: 'var(--bg-card)', border: '1px solid var(--border-glass)', borderRadius: '12px', padding: '24px', boxShadow: '0 24px 80px rgba(0,0,0,0.35)' }}>
+          <div style={{ width: '100%', maxWidth: '520px', background: 'var(--bg-secondary)', border: '1px solid var(--border-glass)', borderRadius: '12px', padding: '24px', boxShadow: '0 24px 80px rgba(0,0,0,0.35)' }}>
             <div style={{ fontSize: '12px', color: '#EF4444', fontWeight: 900, textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '8px' }}>Reject Application</div>
             <h3 style={{ fontSize: '20px', fontWeight: 900, color: 'var(--text-primary)', margin: '0 0 8px 0' }}>
               Add rejection reason
@@ -6932,8 +6751,29 @@ export default function AdminPanel() {
       )}
 
       {/* Main Content */}
-      <div className="main-content">
-        {renderTab()}
+      <div className="main-content" style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+        {/*
+          There was no desktop top bar at all — the only header in the portal
+          was the mobile one with a logo and a hamburger. On a laptop there
+          was nothing saying where you were, nothing to search with, and no
+          way to reach notifications or sign out without going to the bottom
+          of the sidebar.
+        */}
+        <AdminTopBar
+          activeTab={activeTab}
+          onSelect={(key: string) => setActiveTab(key as AdminTab)}
+          permissions={currentPermissions}
+          unreadNotifications={unreadAdminNotifications}
+          operatorName={operatorDirectory.find(o => o.id === currentAdminId)?.name}
+          roleLabel={ROLE_LABELS[currentRole as keyof typeof ROLE_LABELS] || 'Operator'}
+          onSignOut={signOut}
+          onRefresh={() => void syncFromDb()}
+          refreshing={isRefreshingResourceData}
+          lastUpdated={lastSyncedAt}
+        />
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+          {renderTab()}
+        </div>
       </div>
     </div>
   );

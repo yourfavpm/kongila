@@ -81,9 +81,19 @@ export type NotificationEvent =
   | 'interview_did_not_happen'
   // Offer
   | 'offer_submitted_for_review'
+  // The client's side of the review. Three of these are things the client
+  // has to act on and the fourth is the one they have been waiting for;
+  // until now Kongila made all four decisions in silence and the client
+  // found out by refreshing a page.
+  | 'offer_approved_by_kongila'
+  | 'offer_revision_requested'
+  | 'offer_rejected_by_kongila'
+  | 'offer_sent_to_talent'
   | 'offer_extended'
   | 'offer_accepted'
   | 'offer_declined'
+  | 'offer_withdrawn'
+  | 'offer_expired'
   // Contract
   | 'contract_ready'
   | 'contract_signed'
@@ -912,6 +922,97 @@ export function buildNotification(
         inApp: `${ctx.clientName || 'A client'} submitted an offer for ${ctx.talentName || 'a candidate'}${ctx.roleTitle ? ` — ${ctx.roleTitle}` : ''}. Review it before sending to the candidate.`
       };
 
+    case 'offer_approved_by_kongila':
+      return {
+        module: 'offers',
+        alsoInApp: true,
+        subject: `Your offer has been approved${ctx.roleTitle ? ` — ${ctx.roleTitle}` : ''}`,
+        body: withAction(
+          `${hi}\n\nWe have reviewed your offer${ctx.roleTitle ? ` for ${ctx.roleTitle}` : ''}` +
+          `${ctx.talentName ? ` to ${ctx.talentName}` : ''} and the terms are approved.` +
+          (ctx.rateSummary ? `\n\n${ctx.rateSummary}` : '') +
+          `\n\nIt has not gone to the candidate yet. We will send it shortly and let you know ` +
+          `the moment it is with them.`,
+          ctx, 'View the offer'
+        ) + `\n\n${SIGN_OFF}`,
+        inApp: `Your offer${ctx.roleTitle ? ` for ${ctx.roleTitle}` : ''} was approved. It goes to the candidate next.`
+      };
+
+    case 'offer_sent_to_talent':
+      return {
+        module: 'offers',
+        alsoInApp: true,
+        subject: `Your offer is with ${ctx.talentName || 'the candidate'}`,
+        body: withAction(
+          `${hi}\n\nWe have put your offer${ctx.roleTitle ? ` for ${ctx.roleTitle}` : ''} to ` +
+          `${ctx.talentName || 'the candidate'}. They have it now and we will tell you as soon ` +
+          `as they answer.`,
+          ctx, 'Track the offer'
+        ) + `\n\n${SIGN_OFF}`,
+        inApp: `Your offer${ctx.roleTitle ? ` for ${ctx.roleTitle}` : ''} is with ${ctx.talentName || 'the candidate'}.`
+      };
+
+    case 'offer_revision_requested':
+      return {
+        module: 'offers',
+        alsoInApp: true,
+        subject: `We need a change to your offer${ctx.roleTitle ? ` — ${ctx.roleTitle}` : ''}`,
+        body: withAction(
+          `${hi}\n\nBefore we put your offer${ctx.roleTitle ? ` for ${ctx.roleTitle}` : ''} to ` +
+          `${ctx.talentName || 'the candidate'}, we need something changed.` +
+          (ctx.reason ? `\n\n${ctx.reason}` : '') +
+          `\n\nUpdate the offer and send it back to us, and we will review it again straight away.`,
+          ctx, 'Update the offer'
+        ) + `\n\n${SIGN_OFF}`,
+        inApp: `Your offer${ctx.roleTitle ? ` for ${ctx.roleTitle}` : ''} needs a change before it can go out.`
+      };
+
+    case 'offer_rejected_by_kongila':
+      return {
+        module: 'offers',
+        alsoInApp: true,
+        subject: `We are not taking this offer forward${ctx.roleTitle ? ` — ${ctx.roleTitle}` : ''}`,
+        body: withAction(
+          `${hi}\n\nWe have not taken your offer${ctx.roleTitle ? ` for ${ctx.roleTitle}` : ''}` +
+          `${ctx.talentName ? ` to ${ctx.talentName}` : ''} forward.` +
+          (ctx.reason ? `\n\n${ctx.reason}` : '') +
+          `\n\nYour account manager will be in touch to talk through the options.`,
+          ctx, 'View the offer'
+        ) + `\n\n${SIGN_OFF}`,
+        inApp: `Your offer${ctx.roleTitle ? ` for ${ctx.roleTitle}` : ''} was not taken forward.`
+      };
+
+    case 'offer_expired':
+      return {
+        module: 'offers',
+        alsoInApp: true,
+        subject: `Your offer expired${ctx.roleTitle ? ` — ${ctx.roleTitle}` : ''}`,
+        body: withAction(
+          `${hi}\n\n${ctx.talentName || 'The candidate'} did not answer your offer` +
+          `${ctx.roleTitle ? ` for ${ctx.roleTitle}` : ''} before the deadline, so it has closed.` +
+          `\n\nThe role is open again. Your account manager can reissue the offer or put ` +
+          `another candidate forward.`,
+          ctx, 'View the offer'
+        ) + `\n\n${SIGN_OFF}`,
+        inApp: `Your offer${ctx.roleTitle ? ` for ${ctx.roleTitle}` : ''} expired without an answer.`
+      };
+
+    case 'offer_withdrawn':
+      return {
+        module: 'offers',
+        alsoInApp: true,
+        subject: `An offer has been withdrawn${ctx.roleTitle ? ` — ${ctx.roleTitle}` : ''}`,
+        body: withAction(
+          `${hi}\n\nThe offer you were sent${ctx.roleTitle ? ` for ${ctx.roleTitle}` : ''} has been ` +
+          `withdrawn and is no longer open.` +
+          (ctx.reason ? `\n\n${ctx.reason}` : '') +
+          `\n\nWe are sorry for the change. Your profile stays with us and we will be in touch ` +
+          `about other roles.`,
+          ctx, 'Open your portal'
+        ) + `\n\n${SIGN_OFF}`,
+        inApp: `The offer${ctx.roleTitle ? ` for ${ctx.roleTitle}` : ''} was withdrawn.`
+      };
+
     case 'offer_extended':
       return {
         module: 'offers',
@@ -1593,7 +1694,9 @@ export const ALL_NOTIFICATION_EVENTS: NotificationEvent[] = [
   'interview_reschedule_request_declined', 'interview_counter_declined',
   'interview_scheduled', 'interview_rescheduled', 'interview_reminder',
   'interview_outcome_due', 'interview_completed', 'interview_did_not_happen',
-  'offer_submitted_for_review', 'offer_extended', 'offer_accepted', 'offer_declined',
+  'offer_submitted_for_review', 'offer_approved_by_kongila', 'offer_revision_requested',
+  'offer_rejected_by_kongila', 'offer_sent_to_talent', 'offer_extended', 'offer_accepted',
+  'offer_declined', 'offer_withdrawn', 'offer_expired',
   'contract_ready', 'contract_signed', 'contract_signature_recorded', 'contract_renewal_due', 'contract_terminated',
   'contract_voided', 'contract_unsigned_chase', 'compliance_document_expiring',
   'contract_document_sent', 'contract_document_reminder', 'contract_copy_received',

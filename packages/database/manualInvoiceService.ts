@@ -240,6 +240,48 @@ export async function createManualInvoice(
   const dueDate = dueDateFor(input, issueDate);
 
   const supabase = getSupabaseClient();
+
+  // ── The same invoice twice ───────────────────────────────────────────────
+  //
+  // A double click, a retried request after a timeout, a browser that
+  // resends on a flaky connection: all three produce two identical invoices
+  // against the same contract, and the second is indistinguishable from the
+  // first except that the client now owes twice.
+  //
+  // Deliberately not "one invoice per contract". A contract being invoiced
+  // again is the normal case — an outsourcing engagement is billed every
+  // month, which is what the recurring schedules exist for — so a
+  // uniqueness rule on contract_id would break the common path to prevent
+  // the rare one.
+  //
+  // What is never intended is the same amount, for the same period, written
+  // twice within a minute. That is a repeat of one action, not a second
+  // decision, so it returns the invoice already created rather than making
+  // another.
+  const recentlyRaised = await supabase
+    .from('invoices')
+    .select('*')
+    .eq('contract_id', String(input.contractId))
+    .eq('amount', totals.total)
+    .gte('created_at', new Date(Date.now() - 60 * 1000).toISOString())
+    .limit(5);
+
+  const sameDescription = String(input.description || '').trim()
+    || `${context.data.contract.roleTitle || 'Services'}`;
+  const duplicate = (recentlyRaised.data || []).find((row: any) =>
+    String(row.description || '').trim() === sameDescription
+    && String(row.period || '') === String(input.periodLabel || ''));
+
+  if (duplicate) {
+    return {
+      ok: true,
+      status: 200,
+      data: { invoice: duplicate, deduplicated: true },
+      warnings: ['An identical invoice was raised moments ago, so this is that one '
+        + 'rather than a second. To bill the same amount again, change the period or '
+        + 'the description.']
+    };
+  }
   const invoiceId = newId('inv');
   const now = new Date().toISOString();
   const currency = String(input.currency || context.data.contract.currency || 'USD');

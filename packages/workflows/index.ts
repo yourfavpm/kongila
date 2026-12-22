@@ -340,6 +340,11 @@ export * from './matchStatus';
 export * from './contractStatus';
 export * from './contractDocuments';
 export * from './contractUploads';
+// Where a contract has got to, as one state, derived from the two documents
+// and the row. The overview used to show contracts.status, which is
+// 'pending' for everything from "nothing attached" to "waiting on one
+// signature". Covered by contractLifecycle.test.ts.
+export * from './contractLifecycle';
 export * from './manualInvoice';
 export * from './feeRules';
 
@@ -348,3 +353,15 @@ export * from './feeRules';
 // since the table was created; nothing agreed on what those words meant, so
 // all three portals printed the raw string. Covered by offers.test.ts.
 export * from './offers';
+
+// The hiring pipeline as operations works it: the eight database statuses
+// grouped into lanes, the one SLA that actually exists, filtering, sorting
+// and the numbers across the top of the board. Covered by
+// hiringRequests.test.ts.
+export * from './hiringRequests';
+
+// The admin portal's navigation: the existing destinations grouped into the
+// order a day runs, with the permission filter and the search behind the
+// top bar. Adds no destination and removes none; adminNav.test.ts asserts
+// that against the keys from before the regroup.
+export * from './adminNav';

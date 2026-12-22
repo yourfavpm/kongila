@@ -3,7 +3,7 @@ import { uploadFile } from '../lib/uploadFile';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/router';
 import { supabase } from '../lib/supabaseClient';
-import { formatCurrency, interviewInstant, formatForBothParties, viewerTimeZone, wallClockToUtc, countUnreadMessages, countUnreadNotifications, countUnreadByModule, unreadNotificationIdsForSection, TIMEZONE_OPTIONS } from '@kongila/utils';
+import { formatCurrency, interviewInstant, formatForBothParties, viewerTimeZone, wallClockToUtc, countUnreadMessages, countUnreadNotifications, countUnreadByModule, TIMEZONE_OPTIONS } from '@kongila/utils';
 import { GlassCard, Badge, NeonButton, KongilaLoader, promptInApp } from '@kongila/ui';
 
 /**
@@ -17,7 +17,7 @@ import { GlassCard, Badge, NeonButton, KongilaLoader, promptInApp } from '@kongi
  */
 function whenForTalent(interview: any, fallbackZone?: string | null) {
   const iso = interviewInstant(interview);
-  const talentZone = interview?.talentTimezone || interview?.talent_timezone || fallbackZone || viewerTimeZone();
+  const talentZone = fallbackZone || interview?.talentTimezone || interview?.talent_timezone || viewerTimeZone();
   const clientZone = interview?.clientTimezone || interview?.client_timezone || null;
   return formatForBothParties(iso, talentZone, clientZone, "client's time");
 }
@@ -107,6 +107,7 @@ interface TalentDashboardProps {
   onSubmitAssessment?: (result: any) => Promise<any>;
   onSignOut?: () => void;
   onUpdateProfile?: (updatedProfile: any) => void;
+  onProfileSettingsSaved?: (profileId: string, settings: Record<string, any>) => void;
   onUpdateMatch?: (updatedMatch: any) => void;
   onInterviewUpdate?: (interviewId: string, changes: Record<string, unknown>) => void;
   onUpdateDocument?: (updatedDocument: any) => void;
@@ -1094,7 +1095,7 @@ const ProfileSection = ({
                     scheduled_time: activeStageInterview?.scheduledTime || activeVettingStage.interviewScheduledTime,
                     scheduled_timezone: activeStageInterview?.scheduledTimezone || activeVettingStage.interviewTimezone,
                     talent_timezone: profile?.timezone
-                  }, profile?.timezone).viewer}</span>
+                  }, profile?.settings?.preferences?.timezone || profile?.timezone).viewer}</span>
                 </div>
               </div>
               <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
@@ -1617,7 +1618,7 @@ const InterviewsSection = ({ scheduledInterviews, profile, onRespond, onRequestR
                       scheduled_timezone: i.proposedTimezone,
                       talent_timezone: i.talentTimezone || profile?.timezone,
                       client_timezone: i.clientTimezone
-                    }, profile?.timezone).viewer}</span>
+                    }, profile?.settings?.preferences?.timezone || profile?.timezone).viewer}</span>
                   </div>
                   {i.rescheduleReason && (
                     <div style={{ marginTop: '12px', fontSize: '13px', color: '#475569', background: '#F8FAFC', padding: '8px 12px', borderRadius: '6px' }}>
@@ -1648,11 +1649,11 @@ const InterviewsSection = ({ scheduledInterviews, profile, onRespond, onRequestR
                     {i.title}
                   </div>
                   <div style={{ fontSize: '14px', color: '#6B7A99', display: 'flex', gap: '16px' }}>
-                    <span>🕒 {whenForTalent(i, profile?.timezone).viewer}</span>
+                    <span>🕒 {whenForTalent(i, profile?.settings?.preferences?.timezone || profile?.timezone).viewer}</span>
                   </div>
-                  {whenForTalent(i, profile?.timezone).other && (
+                  {whenForTalent(i, profile?.settings?.preferences?.timezone || profile?.timezone).other && (
                     <div style={{ fontSize: '12px', color: '#94A3B8', marginTop: '2px' }}>
-                      {whenForTalent(i, profile?.timezone).other}
+                      {whenForTalent(i, profile?.settings?.preferences?.timezone || profile?.timezone).other}
                     </div>
                   )}
                 </div>
@@ -1801,11 +1802,7 @@ const MessagesSection = ({ messages = [], setMessages, profile }: { messages: an
   const [replyText, setReplyText] = useState('');
   const [isTyping, setIsTyping] = useState(false);
 
-  // Not a seeded name. This renders before the profile has loaded, so a
-  // candidate opening their own portal was greeted as Chidi Anya — a name
-  // from the staging seed — until the fetch landed and replaced it. A value
-  // that is not there yet has to look like one.
-  const contractorName = profile?.name || '';
+  const contractorName = profile?.name || 'Chidi Anya';
 
   const threads = [
     { id: 1, name: 'Amara Anya', role: 'Onboarding Coordinator', status: 'Online', avatar: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&q=80&w=80' },
@@ -3073,6 +3070,19 @@ const ContractSection = ({ profile }: { profile: any }) => {
  * Three groups, in the order a candidate cares about them: waiting on you,
  * accepted and waiting on Kongila, and everything that is closed.
  */
+/**
+ * My offers.
+ *
+ * Four things were wrong here. Every figure printed as "$X per month"
+ * whatever the service line, so a project fee and an annual salary both read
+ * as monthly rates. Accepted and contract-issued were one group, which is
+ * the difference between having agreed and having signed. Accepting took a
+ * single click on a commitment that may run for years. And there was no way
+ * to read the offer in full before answering it: the card was all there was.
+ *
+ * The amount now comes from the server, read from the right column for the
+ * service line, with a basis that says what it means.
+ */
 const OffersSection = ({
   offers = [],
   pendingDocs = [],
@@ -3086,32 +3096,187 @@ const OffersSection = ({
 }) => {
   const [busy, setBusy] = React.useState('');
   const [docsPrompt, setDocsPrompt] = React.useState<any | null>(null);
+  const [confirming, setConfirming] = React.useState<any | null>(null);
+  const [openId, setOpenId] = React.useState<string | null>(null);
   const [message, setMessage] = React.useState('');
 
-  const status = (offer: any) => String(offer.status || '').toLowerCase();
+  const status = (offer: any) => String(offer.stage || offer.status || '').toLowerCase();
+
   const awaiting = offers.filter((offer: any) => offer.canRespond);
-  const accepted = offers.filter((offer: any) => !offer.canRespond && ['accepted', 'contract_active', 'contract_sent'].includes(status(offer)));
-  const closed = offers.filter((offer: any) => !offer.canRespond && !accepted.includes(offer));
+  // Agreed and signed are two different things, and showing them as one
+  // group is how a candidate comes to believe they are employed.
+  const preparing = offers.filter((offer: any) => !offer.canRespond && status(offer) === 'accepted');
+  const issued = offers.filter((offer: any) => !offer.canRespond && status(offer) === 'contract_active');
+  const closed = offers.filter((offer: any) =>
+    !offer.canRespond && !['accepted', 'contract_active'].includes(status(offer)));
 
-  const money = (offer: any) =>
-    `$${Number(offer.proposed_rate_usd || 0).toLocaleString()}${offer.payment_period === 'weekly' ? ' per week' : ' per month'}`;
-
-  const respond = async (offer: any, action: 'accept' | 'decline') => {
-    if (action === 'accept' && pendingDocs.length > 0) { setDocsPrompt(offer); return; }
-    let reason: string | undefined;
-    if (action === 'decline') {
-      const typed = await promptInApp('Let the team know why you are declining (optional):', { title: 'Decline offer', placeholder: 'Reason (optional)' });
-      if (typed === null) return;
-      reason = typed.trim() || undefined;
+  /**
+   * The headline figure, as the server read it.
+   *
+   * `amount` carries the number, its currency and what it means: per year
+   * for a salary, for the project for a fee, per seat for a managed team.
+   * The old version multiplied nothing and assumed everything was monthly
+   * dollars.
+   */
+  const money = (offer: any) => {
+    const amount = offer.amount || {};
+    if (!amount.amount) {
+      const legacy = Number(offer.proposed_rate_usd);
+      return Number.isFinite(legacy) && legacy > 0
+        ? `$${legacy.toLocaleString()} per month`
+        : 'Rate to be confirmed';
     }
+    return `${amount.currency} ${Number(amount.amount).toLocaleString()} ${amount.basis || ''}`.trim();
+  };
+
+  const serviceLabel = (offer: any) => ({
+    placement: 'Direct hire',
+    outsourcing: 'Outsourced through Kongila',
+    managed_workforce: 'Managed workforce',
+    project: 'Project'
+  } as Record<string, string>)[offer.serviceLine] || offer.service_type || '';
+
+  const doRespond = async (offer: any, action: 'accept' | 'decline', reason?: string) => {
     setBusy(offer.id);
     try {
       await onRespondToOffer?.(offer.id, action, reason);
       setMessage(action === 'accept'
         ? 'Offer accepted. Kongila is preparing your contract; it will appear under Contracts once it is ready to sign.'
         : 'Offer declined. The team has been told.');
+      setOpenId(null);
     } finally { setBusy(''); }
   };
+
+  const respond = async (offer: any, action: 'accept' | 'decline') => {
+    if (action === 'accept') {
+      if (pendingDocs.length > 0) { setDocsPrompt(offer); return; }
+      // Accepting is a commitment. One click on a card is not how it
+      // should happen, so the terms are repeated and confirmed.
+      setConfirming(offer);
+      return;
+    }
+    const typed = await promptInApp('Let the team know why you are declining (optional):', { title: 'Decline offer', placeholder: 'Reason (optional)' });
+    if (typed === null) return;
+    await doRespond(offer, 'decline', typed.trim() || undefined);
+  };
+
+  const fact = (label: string, value: any) => {
+    if (value === null || value === undefined || value === '') return null;
+    return (
+      <div key={label}>
+        <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.05em', color: '#64748B' }}>{label}</div>
+        <div style={{ fontSize: 14, fontWeight: 600, color: '#182B49', marginTop: 3, textTransform: 'capitalize' }}>
+          {String(value).replace(/_/g, ' ')}
+        </div>
+      </div>
+    );
+  };
+
+  const open = offers.find((offer: any) => String(offer.id) === openId) || null;
+
+  // ── One offer, in full ──────────────────────────────────────────────
+  if (open) {
+    const amount = open.amount || {};
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+        <button type="button" onClick={() => setOpenId(null)}
+          style={{ background: 'none', border: 'none', padding: 0, alignSelf: 'flex-start', color: '#1455C0', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>
+          ← Back to my offers
+        </button>
+
+        <header>
+          <h1 style={{ fontSize: 24, fontWeight: 850, color: '#182B49', margin: 0 }}>{open.role_title || 'Offer'}</h1>
+          <p style={{ margin: '7px 0 0', fontSize: 13.5, color: '#64748B', lineHeight: 1.6 }}>
+            {open.clientName || open.client_name || 'The company'}
+            {serviceLabel(open) ? ` · ${serviceLabel(open)}` : ''}
+            {open.offer_reference ? ` · ${open.offer_reference}` : ''}
+          </p>
+        </header>
+
+        {open.canRespond && open.daysLeft !== null && open.daysLeft !== undefined && (
+          <div style={{ background: open.daysLeft <= 2 ? '#FEF2F2' : '#EFF6FF', border: `1px solid ${open.daysLeft <= 2 ? '#FECACA' : '#BFDBFE'}`, color: open.daysLeft <= 2 ? '#991B1B' : '#1455C0', borderRadius: 10, padding: '13px 16px', fontSize: 13.5, fontWeight: 600 }}>
+            {open.daysLeft === 0
+              ? 'Today is the last day to answer this offer.'
+              : `You have ${open.daysLeft} day${open.daysLeft === 1 ? '' : 's'} left to answer.`}
+          </div>
+        )}
+
+        <section style={{ background: '#fff', border: '1px solid #E6EAF2', borderRadius: 14, padding: 22 }}>
+          <h2 style={{ margin: '0 0 16px', fontSize: 15.5, fontWeight: 800, color: '#182B49' }}>What you are being offered</h2>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: 16 }}>
+            {[
+              [amount.label || 'Compensation', amount.amount ? `${amount.currency} ${Number(amount.amount).toLocaleString()} ${amount.basis || ''}`.trim() : null],
+              ['Start date', open.proposed_start_date ? new Date(open.proposed_start_date).toLocaleDateString() : null],
+              ['End date', open.proposed_end_date ? new Date(open.proposed_end_date).toLocaleDateString() : null],
+              ['Payment frequency', open.payment_period],
+              ['Engagement type', open.engagement_type],
+              ['Hours per week', open.hours_per_week],
+              ['Length', open.contract_duration_type === 'fixed_term' ? `${open.contract_months || '?'} months` : open.contract_duration_type],
+              ['Probation', open.probation_months ? `${open.probation_months} months` : null],
+              ['Work arrangement', open.work_arrangement],
+              ['Location', open.work_location],
+              ['Time zone', open.time_zone],
+              ['Working hours', open.working_hours],
+              ['Reports to', open.reporting_to],
+              ['Department', open.department]
+            ].map(([label, value]) => fact(String(label), value))}
+          </div>
+
+          {open.benefits && (
+            <div style={{ marginTop: 18 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.05em', color: '#64748B' }}>Benefits</div>
+              <p style={{ margin: '5px 0 0', fontSize: 13.5, lineHeight: 1.7, color: '#334155', whiteSpace: 'pre-wrap' }}>{open.benefits}</p>
+            </div>
+          )}
+          {open.responsibilities && (
+            <div style={{ marginTop: 18 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.05em', color: '#64748B' }}>Responsibilities</div>
+              <p style={{ margin: '5px 0 0', fontSize: 13.5, lineHeight: 1.7, color: '#334155', whiteSpace: 'pre-wrap' }}>{open.responsibilities}</p>
+            </div>
+          )}
+          {open.engagement_description && (
+            <div style={{ marginTop: 18 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.05em', color: '#64748B' }}>About the role</div>
+              <p style={{ margin: '5px 0 0', fontSize: 13.5, lineHeight: 1.7, color: '#334155', whiteSpace: 'pre-wrap' }}>{open.engagement_description}</p>
+            </div>
+          )}
+          {open.scope_of_work && (
+            <div style={{ marginTop: 18 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.05em', color: '#64748B' }}>Scope of work</div>
+              <p style={{ margin: '5px 0 0', fontSize: 13.5, lineHeight: 1.7, color: '#334155', whiteSpace: 'pre-wrap' }}>{open.scope_of_work}</p>
+            </div>
+          )}
+        </section>
+
+        {open.canRespond && (
+          <section style={{ background: '#fff', border: '1px solid #E6EAF2', borderRadius: 14, padding: 22 }}>
+            <h2 style={{ margin: '0 0 6px', fontSize: 15.5, fontWeight: 800, color: '#182B49' }}>Your answer</h2>
+            <p style={{ margin: '0 0 16px', fontSize: 13, color: '#64748B', lineHeight: 1.65, maxWidth: 560 }}>
+              Accepting tells Kongila to prepare your contract. It is not the contract and it is not a
+              signature: you will have the document to read and sign before anything starts.
+            </p>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <button type="button" disabled={busy === open.id} onClick={() => respond(open, 'accept')}
+                style={{ background: '#10B981', color: '#fff', border: 'none', borderRadius: 10, padding: '12px 22px', fontWeight: 800, fontSize: 14, cursor: busy === open.id ? 'wait' : 'pointer' }}>
+                {busy === open.id ? 'Sending…' : 'Accept offer'}
+              </button>
+              <button type="button" disabled={busy === open.id} onClick={() => respond(open, 'decline')}
+                style={{ background: 'transparent', color: '#B91C1C', border: '1px solid rgba(185, 28, 28, 0.4)', borderRadius: 10, padding: '12px 22px', fontWeight: 800, fontSize: 14, cursor: 'pointer' }}>
+                Decline
+              </button>
+            </div>
+          </section>
+        )}
+
+        {status(open) === 'accepted' && (
+          <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', color: '#1455C0', borderRadius: 12, padding: '16px 18px', fontSize: 13.5, lineHeight: 1.7 }}>
+            You accepted this offer. Kongila is preparing the contract now. Nothing starts until both
+            sides have signed it, and it will appear under Contracts when it is ready.
+          </div>
+        )}
+      </div>
+    );
+  }
 
   const card = (offer: any, tone: 'open' | 'accepted' | 'closed') => {
     const border = tone === 'open' ? 'rgba(16, 185, 129, 0.35)' : tone === 'accepted' ? 'rgba(20, 85, 192, 0.3)' : '#E6EAF2';
@@ -3125,15 +3290,15 @@ const OffersSection = ({
               {money(offer)}
               {offer.proposed_start_date ? ` · starting ${new Date(offer.proposed_start_date).toLocaleDateString()}` : ''}
             </div>
-            {offer.service_type && (
-              <div style={{ fontSize: 12, color: '#64748B', marginTop: 3 }}>{offer.service_type}</div>
-            )}
+            <div style={{ fontSize: 12, color: '#64748B', marginTop: 3 }}>
+              {[offer.clientName || offer.client_name, serviceLabel(offer)].filter(Boolean).join(' · ')}
+            </div>
           </div>
           <span style={{
             alignSelf: 'flex-start', padding: '3px 10px', borderRadius: 999, fontSize: 11, fontWeight: 800,
             background: tone === 'open' ? '#ECFDF5' : tone === 'accepted' ? '#EFF6FF' : '#F1F5F9',
             color: tone === 'open' ? '#065F46' : tone === 'accepted' ? '#1455C0' : '#475569'
-          }}>{status(offer).replace(/_/g, ' ') || 'sent'}</span>
+          }}>{offer.stageLabel || status(offer).replace(/_/g, ' ') || 'sent'}</span>
         </div>
 
         {offer.notes_to_talent && (
@@ -3141,37 +3306,40 @@ const OffersSection = ({
         )}
 
         {tone === 'open' && offer.talent_response_deadline && (
-          <p style={{ margin: '10px 0 0', color: '#B91C1C', fontSize: 12, fontWeight: 700 }}>
+          <p style={{ margin: '10px 0 0', color: offer.daysLeft !== null && offer.daysLeft <= 2 ? '#B91C1C' : '#64748B', fontSize: 12, fontWeight: 700 }}>
             Respond by {new Date(offer.talent_response_deadline).toLocaleDateString()}
+            {offer.daysLeft !== null && offer.daysLeft !== undefined
+              ? ` · ${offer.daysLeft} day${offer.daysLeft === 1 ? '' : 's'} left`
+              : ''}
           </p>
         )}
 
-        {tone === 'open' && (
-          <div style={{ display: 'flex', gap: 10, marginTop: 14, flexWrap: 'wrap' }}>
-            <button type="button" disabled={busy === offer.id} onClick={() => respond(offer, 'accept')}
-              style={{ background: '#10B981', color: '#fff', border: 'none', borderRadius: 10, padding: '10px 18px', fontWeight: 800, fontSize: 13, cursor: busy === offer.id ? 'wait' : 'pointer' }}>
-              {busy === offer.id ? 'Sending…' : 'Accept offer'}
-            </button>
-            <button type="button" disabled={busy === offer.id} onClick={() => respond(offer, 'decline')}
-              style={{ background: 'transparent', color: '#B91C1C', border: '1px solid rgba(185, 28, 28, 0.4)', borderRadius: 10, padding: '10px 18px', fontWeight: 800, fontSize: 13, cursor: 'pointer' }}>
-              Decline
-            </button>
-          </div>
-        )}
+        <div style={{ display: 'flex', gap: 10, marginTop: 14, flexWrap: 'wrap' }}>
+          <button type="button" onClick={() => setOpenId(String(offer.id))}
+            style={{ background: '#fff', color: '#1455C0', border: '1px solid rgba(20,85,192,.35)', borderRadius: 10, padding: '10px 18px', fontWeight: 800, fontSize: 13, cursor: 'pointer' }}>
+            {tone === 'open' ? 'Read the full offer' : 'View details'}
+          </button>
 
-        {tone === 'accepted' && (
-          <div style={{ marginTop: 12, fontSize: 12.5, color: '#1455C0', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-            <span>
-              {status(offer) === 'accepted'
-                ? 'Accepted. Kongila is preparing your contract.'
-                : 'Your contract has been issued.'}
-            </span>
+          {tone === 'open' && (
+            <>
+              <button type="button" disabled={busy === offer.id} onClick={() => respond(offer, 'accept')}
+                style={{ background: '#10B981', color: '#fff', border: 'none', borderRadius: 10, padding: '10px 18px', fontWeight: 800, fontSize: 13, cursor: busy === offer.id ? 'wait' : 'pointer' }}>
+                {busy === offer.id ? 'Sending…' : 'Accept offer'}
+              </button>
+              <button type="button" disabled={busy === offer.id} onClick={() => respond(offer, 'decline')}
+                style={{ background: 'transparent', color: '#B91C1C', border: '1px solid rgba(185, 28, 28, 0.4)', borderRadius: 10, padding: '10px 18px', fontWeight: 800, fontSize: 13, cursor: 'pointer' }}>
+                Decline
+              </button>
+            </>
+          )}
+
+          {tone === 'accepted' && (
             <button type="button" onClick={() => setActiveSection?.('contracts')}
-              style={{ background: 'transparent', border: '1px solid rgba(20,85,192,.35)', color: '#1455C0', borderRadius: 8, padding: '5px 12px', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>
+              style={{ background: 'transparent', border: '1px solid rgba(20,85,192,.35)', color: '#1455C0', borderRadius: 10, padding: '10px 18px', fontSize: 13, fontWeight: 800, cursor: 'pointer' }}>
               Go to Contracts
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
     );
   };
@@ -3220,10 +3388,48 @@ const OffersSection = ({
 
       {group('Waiting on you', 'Answer these to move forward.', awaiting, 'open',
         'No offer is waiting on you right now.')}
-      {group('Accepted', 'You have said yes. Kongila prepares the contract next.', accepted, 'accepted',
-        'Nothing accepted yet.')}
+      {group('Accepted, contract being prepared', 'You have said yes. Nothing starts until the contract is signed.', preparing, 'accepted',
+        'Nothing waiting on a contract.')}
+      {group('Contract issued', 'The contract is with you to read and sign.', issued, 'accepted',
+        'No contract has been issued yet.')}
       {group('Closed', 'Declined, withdrawn or expired.', closed, 'closed',
         'Nothing closed.')}
+
+      {/* ── Accepting, confirmed ──────────────────────────────────────
+          A commitment that may run for years should not turn on one
+          click on a card. The terms are repeated, and the difference
+          between accepting and signing is said out loud. */}
+      {confirming && (
+        <div role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setConfirming(null); }}
+          style={{ position: 'fixed', inset: 0, zIndex: 10000, display: 'grid', placeItems: 'center', padding: 20, background: 'rgba(15, 23, 42, 0.52)' }}>
+          <section role="dialog" aria-modal="true" style={{ width: 'min(100%, 540px)', background: '#fff', borderRadius: 18, padding: 26, boxShadow: '0 24px 70px rgba(15,23,42,.24)' }}>
+            <h2 style={{ margin: '0 0 6px', color: '#182B49', fontSize: 21, fontWeight: 850 }}>Accept this offer?</h2>
+            <p style={{ margin: '0 0 18px', color: '#64748B', fontSize: 13.5, lineHeight: 1.65 }}>
+              You are accepting the terms below. Kongila prepares the contract next; nothing starts
+              until you have read and signed it.
+            </p>
+            <div style={{ border: '1px solid #E6EAF2', borderRadius: 12, padding: 16, display: 'grid', gap: 14, gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
+              {[
+                ['Role', confirming.role_title],
+                ['Company', confirming.clientName || confirming.client_name],
+                [(confirming.amount || {}).label || 'Compensation', money(confirming)],
+                ['Start date', confirming.proposed_start_date ? new Date(confirming.proposed_start_date).toLocaleDateString() : null]
+              ].map(([label, value]) => fact(String(label), value))}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 20, flexWrap: 'wrap' }}>
+              <button type="button" onClick={() => setConfirming(null)}
+                style={{ border: '1px solid #D7DEE8', background: '#fff', color: '#334155', borderRadius: 10, padding: '11px 16px', fontWeight: 700, cursor: 'pointer' }}>
+                Not yet
+              </button>
+              <button type="button" disabled={busy === confirming.id}
+                onClick={async () => { const offer = confirming; setConfirming(null); await doRespond(offer, 'accept'); }}
+                style={{ border: 0, background: '#10B981', color: '#fff', borderRadius: 10, padding: '11px 20px', fontWeight: 800, cursor: 'pointer' }}>
+                {busy === confirming.id ? 'Accepting…' : 'Yes, accept'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
 
       {docsPrompt && (
         <div role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setDocsPrompt(null); }}
@@ -5253,21 +5459,22 @@ const ProfileDetailSection = ({ user, profile, contracts, onUpdateProfile, onCon
             )}
           </Card>
 
-
-          {/* Quick Actions was three buttons with no onClick: Download Full
-              Profile PDF, Share Profile Link, Request Profile Review. None of
-              the three features exists. There is no PDF builder, no operator
-              queue for a review request, and no public profile page anywhere in
-              pages/ for a link to point at — so every one of them was markup
-              that did nothing when pressed.
-          
-              Removed rather than wired up. A button that looks live and is not
-              costs more trust than a card that is absent, and a shareable
-              profile is a real piece of work: a public route, a token on the
-              profile, a decision about what a stranger may see of a candidate's
-              rate and contact details, and a switch the candidate controls. That
-              belongs in its own change, not behind a button added in advance of
-              it. */}
+          {/* Quick Actions */}
+          <Card>
+            <h3 style={{ fontSize: '13px', fontWeight: 800, color: '#1A2340', margin: '0 0 14px 0', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Quick Actions</h3>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {[
+                { label: 'Download Full Profile PDF', icon: '\u2b07', color: '#0047CC' },
+                { label: 'Share Profile Link', icon: '\ud83d\udd17', color: '#6366F1' },
+                { label: 'Request Profile Review', icon: '\ud83d\udc41', color: '#00A389' },
+              ].map((action) => (
+                <button key={action.label} style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '10px 14px', background: '#F8FAFC', border: '1px solid #E8EDFF', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: 600, color: '#1A2340', textAlign: 'left', width: '100%' }}>
+                  <span style={{ color: action.color }}>{action.icon}</span>
+                  {action.label}
+                </button>
+              ))}
+            </div>
+          </Card>
 
         </div>
       </div>
@@ -8333,6 +8540,7 @@ export default function TalentDashboard({
   onSubmitAssessment,
   onSignOut,
   onUpdateProfile,
+  onProfileSettingsSaved,
   onUpdateMatch,
   onUpdateDocument,
   onInterviewUpdate,
@@ -8384,53 +8592,6 @@ export default function TalentDashboard({
 
   // Notifications and messages state
   const [notifications, setNotifications] = useState<any[]>(dashboardNotifications || []);
-
-  /**
-   * Reading a section is what reading its notifications means.
-   *
-   * The candidate portal had the same fault as the client one: nothing
-   * marked a notification read except the button on the notifications
-   * screen, so every sidebar badge counted up and never down, however much
-   * of it the person had already read.
-   *
-   * This portal uses the default module names, so no alias map is needed.
-   * The notifications screen itself is deliberately excluded: seeing a list
-   * of headlines is not reading them.
-   */
-  const clearedNotificationsRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    if (activeSection === 'notifications') return;
-    if (!currentUser?.id) return;
-
-    const ids = unreadNotificationIdsForSection(
-      notifications,
-      activeSection,
-      undefined,
-      currentUser.id
-    );
-    if (ids.length === 0) return;
-
-    const key = `${activeSection}:${ids.join(',')}`;
-    if (clearedNotificationsRef.current.has(key)) return;
-    clearedNotificationsRef.current.add(key);
-
-    (async () => {
-      try {
-        const res = await apiFetch('/api/notifications', {
-          method: 'POST',
-          body: JSON.stringify({ notificationIds: ids })
-        });
-        if (!res.ok) throw new Error(String(res.status));
-        setNotifications(prev =>
-          prev.map((n: any) => (ids.includes(String(n.id)) ? { ...n, read: true } : n))
-        );
-      } catch {
-        // Retried on the next visit. A badge that stays up is a smaller
-        // problem than a screen that does not load.
-        clearedNotificationsRef.current.delete(key);
-      }
-    })();
-  }, [activeSection, notifications, currentUser?.id]);
   const [conversations, setConversations] = useState<any[]>([]);
   const [messages, setMessages] = useState<any[]>([]);
   const [openConversationId, setOpenConversationId] = useState<string | null>(null);
@@ -8536,7 +8697,7 @@ export default function TalentDashboard({
           interviewId: targetId,
           proposedDate: rescheduleDate || null,
           proposedTime: rescheduleTime || null,
-          timezone: talentProfile?.timezone || viewerTimeZone(),
+          timezone: talentProfile?.settings?.preferences?.timezone || talentProfile?.timezone || viewerTimeZone(),
           reason: rescheduleReason
         })
       });
@@ -8551,7 +8712,7 @@ export default function TalentDashboard({
         proposedNewDate: rescheduleDate,
         proposedNewTime: rescheduleTime,
         proposedTime: payload.interview?.proposed_time || null,
-        proposedTimezone: payload.interview?.proposed_timezone || talentProfile?.timezone || viewerTimeZone()
+        proposedTimezone: payload.interview?.proposed_timezone || talentProfile?.settings?.preferences?.timezone || talentProfile?.timezone || viewerTimeZone()
       });
       setRescheduleModalOpen(false);
       showGlobalToast(
@@ -8798,7 +8959,7 @@ export default function TalentDashboard({
             setActiveSection={setActiveSection}
           />
         );
-      case 'settings':         return <TalentSettingsPanel profile={talentProfile} onUpdateProfile={onUpdateProfile} />;
+      case 'settings':         return <TalentSettingsPanel profile={talentProfile} onSettingsSaved={(settings) => onProfileSettingsSaved?.(String(talentProfile?.id), settings)} onOpenProfile={() => setActiveSection('profile')} />;
       case 'support':          return <TalentSupportPanel currentUser={currentUser} profile={talentProfile} supportTickets={supportTickets} setSupportTickets={(val) => setSupportTickets?.(val)} />;
     }
   };

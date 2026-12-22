@@ -216,3 +216,46 @@ test('owner-only actions are not reachable through a role', () => {
   assert.equal(canPerformOwnerAction(owner, 'team.transfer'), true);
   assert.equal(canPerformOwnerAction(owner, 'team.manage' as any), false);
 });
+
+// ─── My Team and Contracts are two screens ───────────────────────────────────
+//
+// They used to be one nav item called "My Team" that showed contracts waiting
+// for signature stacked on top of the people already working. Splitting them
+// means each role's view of one has to be stated, not inherited.
+
+test('a hiring manager sees both the people and the agreements', () => {
+  const permissions = clientPermissionsFor('hiring_manager');
+  assert.ok(permissions.includes('view:team'));
+  assert.ok(permissions.includes('view:contracts'));
+});
+
+test('a viewer can see the team without being able to see billing', () => {
+  const permissions = clientPermissionsFor('viewer');
+  assert.ok(permissions.includes('view:team'));
+  assert.ok(!permissions.includes('view:billing'));
+});
+
+test('billing gets the agreements but not the workforce directory', () => {
+  // Who is working is not a billing question. Billing needs the contract
+  // behind an invoice, not a staff list.
+  const permissions = clientPermissionsFor('billing');
+  assert.ok(permissions.includes('view:contracts'));
+  assert.ok(!permissions.includes('view:team'));
+});
+
+test('My Team sits before Contracts in the nav, for anyone who has both', () => {
+  const sections = clientSectionsForPermissions(clientPermissionsFor('hiring_manager'));
+  assert.ok(sections.indexOf('team') < sections.indexOf('contracts'));
+});
+
+test('offers is its own screen, between interviews and the team', () => {
+  const sections = clientSectionsForPermissions(clientPermissionsFor('hiring_manager'));
+  assert.ok(sections.includes('offers'));
+  assert.ok(sections.indexOf('scheduling') < sections.indexOf('offers'));
+  assert.ok(sections.indexOf('offers') < sections.indexOf('team'));
+});
+
+test('billing does not get the offer pipeline', () => {
+  // An offer under review is a hiring conversation, not an invoice.
+  assert.ok(!clientPermissionsFor('billing').includes('view:offers'));
+});

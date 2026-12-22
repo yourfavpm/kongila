@@ -22,10 +22,11 @@ import MyRequestsPanel from "./MyRequestsPanel";
 import MatchedTalentPanel from "./MatchedTalentPanel";
 import ClientInterviewsPanel from "./ClientInterviewsPanel";
 import RequestInterviewDrawer from "./RequestInterviewDrawer";
-import MakeOfferDrawer from "./MakeOfferDrawer";
 import TalentProfileDrawer from "./TalentProfileDrawer";
-import MyTeamPanel from "./MyTeamPanel";
-import ContractSigningPanel from "./ContractSigningPanel";
+import MyTeamWorkspace from "./MyTeamWorkspace";
+import ClientOffersPanel from "./ClientOffersPanel";
+import CreateOfferWorkspace from "./CreateOfferWorkspace";
+import ContractDetailsWorkspace from "./ContractDetailsWorkspace";
 import ClientSettingsPanel from "./ClientSettingsPanel";
 import ClientNotificationsPanel from "./ClientNotificationsPanel";
 import ClientSupportPanel from "./ClientSupportPanel";
@@ -68,6 +69,65 @@ const SidebarIcon = ({
           <rect x="14" y="3" width="7" height="5" />
           <rect x="14" y="12" width="7" height="9" />
           <rect x="3" y="16" width="7" height="5" />
+        </svg>
+      );
+    case "company":
+      // A building: the client's own organisation.
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke={color}
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M3 21h18" />
+          <path d="M5 21V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v16" />
+          <path d="M16 21V9h3a2 2 0 0 1 2 2v10" />
+          <line x1="9" y1="7" x2="12" y2="7" />
+          <line x1="9" y1="11" x2="12" y2="11" />
+          <line x1="9" y1="15" x2="12" y2="15" />
+        </svg>
+      );
+    case "team":
+      // People: the workforce engaged through Kongila.
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke={color}
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+          <circle cx="9" cy="7" r="4" />
+          <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+          <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+        </svg>
+      );
+    case "offers":
+      // A hand holding a document: terms put to somebody.
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke={color}
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M9 12h6" />
+          <path d="M9 16h4" />
+          <path d="M15 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6z" />
+          <polyline points="15 2 15 6 19 6" />
         </svg>
       );
     case "requests":
@@ -270,6 +330,8 @@ type ClientSection =
   | 'requests'
   | 'radar'
   | 'scheduling'
+  | 'offers'
+  | 'team'
   | 'contracts'
   | 'billing'
   | 'remotan'
@@ -278,7 +340,7 @@ type ClientSection =
   | 'profile'
   | 'support';
 
-const CLIENT_SECTIONS: ClientSection[] = ['dashboard', 'company', 'requests', 'radar', 'scheduling', 'contracts', 'billing', 'remotan', 'messaging', 'notifications', 'profile', 'support'];
+const CLIENT_SECTIONS: ClientSection[] = ['dashboard', 'company', 'requests', 'radar', 'scheduling', 'offers', 'team', 'contracts', 'billing', 'remotan', 'messaging', 'notifications', 'profile', 'support'];
 
 /** Which screen each kind of notification belongs to, in this portal's names. */
 const CLIENT_NOTIFICATION_SECTIONS: Record<string, ClientSection> = {
@@ -286,7 +348,7 @@ const CLIENT_NOTIFICATION_SECTIONS: Record<string, ClientSection> = {
   requests: 'requests',
   matches: 'radar',
   interviews: 'scheduling',
-  offers: 'radar',
+  offers: 'offers',
   contracts: 'contracts',
   finance: 'billing',
   vetting: 'radar'
@@ -294,28 +356,34 @@ const CLIENT_NOTIFICATION_SECTIONS: Record<string, ClientSection> = {
 
 const NAV_ITEMS: { id: ClientSection; label: string }[] = [
   { id: 'dashboard',     label: 'Home/Overview' },
-  { id: 'company',       label: 'My company' },
   { id: 'requests',      label: 'My requests' },
   { id: 'radar',         label: 'Matched talents' },
   { id: 'scheduling',    label: 'Interviews' },
-  { id: 'contracts',     label: 'My Team' },
+  { id: 'offers',        label: 'Offers' },
+  { id: 'team',          label: 'My Team' },
+  { id: 'contracts',     label: 'Contracts & Agreements' },
   { id: 'billing',       label: 'Billing' },
   { id: 'remotan',       label: 'Remotan' },
   { id: 'messaging',     label: 'Messages' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'profile',       label: 'Settings' },
+  { id: 'company',       label: 'My company' },
   { id: 'support',       label: 'Support' },
 ];
 
 interface ClientDashboardProps {
   currentUser: any;
   organizations?: any[];
+  setOrganizations?: (organizations: any[]) => void;
   clientProfiles?: any[];
+  setClientProfiles?: (profiles: any[]) => void;
   users?: any[];
   requestActivityLogs?: any[];
   requests: any[];
   matches: any[];
   contracts: any[];
+  contractsError?: string | null;
+  onRetryContracts?: () => void;
   talents: any[];
   invoices: any[];
   messages: any[];
@@ -442,12 +510,16 @@ const inputStyle: React.CSSProperties = {
 export default function ClientDashboard({
   currentUser,
   organizations = [],
+  setOrganizations,
   clientProfiles = [],
+  setClientProfiles,
   users = [],
   requestActivityLogs = [],
   requests,
   matches,
   contracts,
+  contractsError = null,
+  onRetryContracts,
   talents,
   invoices,
   messages = [],
@@ -492,6 +564,8 @@ export default function ClientDashboard({
   // Billing States
   // Removed injected invoices state
   const [selectedInvoice, setSelectedInvoice] = React.useState<any>(null);
+  const [selectedContractId, setSelectedContractId] = React.useState<string | null>(null);
+  const [contractsTab, setContractsTab] = React.useState<'action' | 'approval' | 'active' | 'past'>('action');
   const [showPaymentModal, setShowPaymentModal] = React.useState(false);
   const [showDisputeModal, setShowDisputeModal] = React.useState(false);
   const [paymentMethod, setPaymentMethod] = React.useState<string>("card");
@@ -1015,6 +1089,21 @@ export default function ClientDashboard({
   const clientContracts = contracts.filter(
     (c: any) => c.clientId === currentUser?.id,
   );
+  const actionRequiredContracts = (contracts || []).filter((contract: any) => {
+    return contract.workflow?.available && ['sent', 'rejected'].includes(String(contract.workflow.ownDocumentStatus || '').toLowerCase());
+  });
+  const pendingApprovalContracts = (contracts || []).filter((contract: any) => {
+    const status = String(contract.status || '').toLowerCase().replace(/\s+/g, '_');
+    return (contract.workflow?.available && (
+      contract.workflow.ownDocumentStatus === 'returned'
+      || (contract.workflow.ownDocumentStatus === 'approved' && contract.workflow.otherDocumentStatus !== 'approved')
+    )) || ['fully_signed', 'signed'].includes(status);
+  });
+  const activeClientContracts = (contracts || []).filter((contract: any) => String(contract.status || '').toLowerCase() === 'active');
+  const pastClientContracts = (contracts || []).filter((contract: any) => ['completed', 'ended', 'terminated', 'closed'].includes(String(contract.status || '').toLowerCase()));
+  useEffect(() => {
+    setContractsTab(actionRequiredContracts.length ? 'action' : activeClientContracts.length ? 'active' : pendingApprovalContracts.length ? 'approval' : 'action');
+  }, [contracts]);
   const activeContracts = clientContracts.filter(
     (c: any) =>
       c.status?.toLowerCase() === "signed" ||
@@ -1082,12 +1171,35 @@ export default function ClientDashboard({
   // Resolved once here rather than inside renderDashboard, because the
   // messaging list needs it too: it labelled every thread "Account Manager"
   // as static text, so a client could not tell who they were writing to.
+  // A draft, or an offer Kongila has sent back, being worked on in the
+  // creation workspace.
+  const [editingOffer, setEditingOffer] = React.useState<any | null>(null);
+
   const myClientProfile = clientProfiles?.find(
     (cp: any) => cp.user_id === currentUser?.id || cp.userId === currentUser?.id
   );
   const myOrganization = organizations?.find(
     (o: any) => o.id === myClientProfile?.organization_id || o.id === myClientProfile?.organizationId
   );
+  /**
+   * The company's own name and logo, for the badge in the corner.
+   *
+   * Read from the organisation the client actually belongs to, not from a
+   * placeholder. Nothing in the schema holds a logo today, so logoUrl is
+   * normally empty and the badge falls back to initials; the field names
+   * are read anyway so that adding one later needs no change here.
+   */
+  const companyName =
+    (myOrganization as any)?.name
+    || currentUser?.companyName
+    || '';
+
+  const companyLogoUrl =
+    (myOrganization as any)?.logoUrl
+    || (myOrganization as any)?.logo_url
+    || (myClientProfile as any)?.companyLogo
+    || '';
+
   // readDbAsync maps this column to accountManagerId, so looking for
   // account_manager_id found nothing even before the scoping problem below.
   const accountManagerId =
@@ -6037,7 +6149,43 @@ export default function ClientDashboard({
   );
 
   const renderSection = () => {
-    const profile = clientProfiles?.find((cp: any) => cp.userId === currentUser?.id);
+    const profile = clientProfiles?.find((cp: any) => String(cp.userId || cp.user_id) === String(currentUser?.id));
+
+    /**
+     * Making an offer takes the whole screen.
+     *
+     * It used to be a drawer: a four hundred pixel column holding the
+     * commercial agreement behind an engagement that may run for years,
+     * with one rate field standing in for four different commercial
+     * models. The workspace replaces the section rather than floating
+     * over it, so the nav stays put and the client knows where they are.
+     */
+    if (showHireModal && hireTarget) {
+      return (
+        <CreateOfferWorkspace
+          currentUser={currentUser}
+          talent={hireTarget}
+          request={hireTarget.request || selectedRequest}
+          matchId={hireTarget.matchId}
+          onClose={() => { setShowHireModal(false); setHireTarget(null); }}
+          onSubmitted={(offer: any) => {
+            // Reflected on the request straight away, so the decision
+            // prompt clears and the button stops offering to start
+            // another one.
+            const offerRequest = hireTarget.request || selectedRequest;
+            if (offerRequest && onRequestUpdated) {
+              onRequestUpdated({
+                ...offerRequest,
+                offers: [...((offerRequest as any).offers || []), offer]
+              });
+            }
+            setShowHireModal(false);
+            setHireTarget(null);
+            setActiveSection('offers');
+          }}
+        />
+      );
+    }
 
     // A section reached by typing its name into the address bar, or by a
     // link in an email sent before someone's access changed. The nav does
@@ -6101,6 +6249,7 @@ export default function ClientDashboard({
                                       handleShortlistToggle={handleShortlistToggle}
                                       detailsViewRequestId={detailsViewRequestId}
                                       setDetailsViewRequestId={setDetailsViewRequestId}
+                                      onCreateRequest={() => { setClientIntakeStep(1); setClientIntakeActive(true); }}
                                     />;
       case 'radar':          return <MatchedTalentPanel 
                                       currentUser={currentUser}
@@ -6124,6 +6273,7 @@ export default function ClientDashboard({
                                     />;
       case 'scheduling':     return <ClientInterviewsPanel 
                                       currentUser={currentUser}
+                                      preferredTimezone={myClientProfile?.settings?.preferences?.timezone}
                                       interviews={interviews}
                                       talents={talents}
                                       setInterviews={setInterviews}
@@ -6137,47 +6287,93 @@ export default function ClientDashboard({
                                         }
                                       }}
                                     />;
+      case 'offers':
+        /**
+         * Where every offer has got to.
+         *
+         * Opening a draft, or one Kongila has sent back, drops into the
+         * creation workspace with that offer loaded.
+         */
+        if (editingOffer) {
+          return (
+            <CreateOfferWorkspace
+              talent={editingOffer.talent}
+              request={requests.find((r: any) => String(r.id) === String(editingOffer.request_id)) || null}
+              matchId={String(editingOffer.match_id || '')}
+              existingOffer={editingOffer}
+              onClose={() => setEditingOffer(null)}
+              onSubmitted={() => setEditingOffer(null)}
+            />
+          );
+        }
+        return (
+          <ClientOffersPanel
+            onCreateOffer={() => setActiveSection('radar')}
+            onOpenDraft={(offer: any) => setEditingOffer(offer)}
+          />
+        );
+      case 'team':
+        /**
+         * The workforce. Contracts are next door.
+         *
+         * These were one screen called "My Team": agreements waiting to be
+         * signed stacked above a list of people already working. Two jobs,
+         * one nav item, and the job that needed doing was underneath the one
+         * that did not.
+         */
+        return (
+          <MyTeamWorkspace
+            currentUser={currentUser}
+            onAddRequest={() => setActiveSection('requests')}
+            onOpenContracts={() => setActiveSection('contracts')}
+          />
+        );
       case 'contracts': {
         /**
-         * Contracts waiting on this client, above the team they already have.
+         * The agreements, on their own screen.
          *
-         * A contract that needs signing is a thing to do, and burying it
-         * under a list of people already working is how it sits unsigned for
-         * a fortnight. Anything already in force is the team panel below.
+         * Nothing but contracts here now: what needs signing, what is with
+         * Kongila for approval, what is in force, and what has ended. The
+         * people working under them are on My Team.
          */
-        const awaitingSignature = (contracts || []).filter((contract: any) =>
-          ['pending_signatures', 'talent_signed', 'client_signed', 'pending']
-            .includes(String(contract.status || '').toLowerCase()));
+        const selectedAgreement = (contracts || []).find((contract: any) => String(contract.id) === selectedContractId);
+
+        if (selectedAgreement) return <ContractDetailsWorkspace
+          contract={selectedAgreement}
+          audience="client"
+          invoices={invoices}
+          onBack={() => setSelectedContractId(null)}
+          onReturned={onRetryContracts}
+        />;
 
         return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-            {awaitingSignature.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                <div>
-                  <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 800, color: '#182B49' }}>
-                    Waiting for your signature
-                  </h2>
-                  <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#64748B' }}>
-                    Download the contract, sign it, and upload the signed copy.
-                  </p>
-                </div>
-                {awaitingSignature.map((contract: any) => (
-                  <ContractSigningPanel
-                    key={contract.id}
-                    contractId={String(contract.id)}
-                    roleTitle={contract.role_title || contract.roleTitle}
-                  />
-                ))}
-              </div>
-            )}
-
-            <MyTeamPanel
-              currentUser={currentUser}
-              contracts={contracts}
-              talents={talents}
-              requests={requests}
-              onAddRequest={onAddRequest}
-            />
+            <header>
+              <h1 style={{ margin: 0, color: '#14213D', fontSize: 28, fontWeight: 850 }}>Contracts &amp; Agreements</h1>
+              <p style={{ margin: '7px 0 0', color: '#64748B', fontSize: 14, lineHeight: 1.6 }}>Manage your workforce agreements, review documents, and track the progress of your engagements.</p>
+            </header>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(170px,1fr))', gap: 12 }}>
+              {[
+                ['Awaiting your action', actionRequiredContracts.length],
+                ['Awaiting approval', pendingApprovalContracts.length],
+                ['Active engagements', activeClientContracts.length],
+                ['Completed contracts', pastClientContracts.length]
+              ].map(([label, count]) => <div key={String(label)} style={{ background: '#fff', border: '1px solid #E2E8F0', borderRadius: 12, padding: '15px 17px' }}><div style={{ color: '#64748B', fontSize: 12 }}>{label}</div><strong style={{ display: 'block', marginTop: 5, color: '#14213D', fontSize: 23 }}>{count}</strong></div>)}
+            </div>
+            {contractsError && <div role="alert" style={{ border: '1px solid #F3D49A', background: '#FFFAEB', color: '#765612', borderRadius: 10, padding: 14 }}>{contractsError}<button type="button" onClick={onRetryContracts} style={{ marginLeft: 12, border: '1px solid #C49A38', borderRadius: 7, padding: '6px 10px', background: '#fff', color: '#765612', fontWeight: 700, cursor: 'pointer' }}>Retry</button></div>}
+            <nav aria-label="Contract categories" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', borderBottom: '1px solid #E2E8F0', paddingBottom: 10 }}>
+              {([['action', 'Action Required'], ['approval', 'Pending Approval'], ['active', 'Active Contracts'], ['past', 'Past Contracts']] as const).map(([key, label]) => <button type="button" key={key} aria-pressed={contractsTab === key} onClick={() => setContractsTab(key)} style={{ border: contractsTab === key ? '1px solid #1455C0' : '1px solid #E2E8F0', borderRadius: 9, padding: '9px 13px', background: contractsTab === key ? '#EFF6FF' : '#fff', color: contractsTab === key ? '#1455C0' : '#475569', fontWeight: 700, cursor: 'pointer' }}>{label}</button>)}
+            </nav>
+            {(() => {
+              const visible = contractsTab === 'action' ? actionRequiredContracts : contractsTab === 'approval' ? pendingApprovalContracts : contractsTab === 'active' ? activeClientContracts : pastClientContracts;
+              const empty = contractsTab === 'action' ? 'No contracts need your action right now.' : contractsTab === 'approval' ? 'No contract documents are awaiting Kongila approval.' : contractsTab === 'active' ? 'No active engagements yet.' : 'No past contracts yet.';
+              return visible.length ? <section aria-label="Your agreements" style={{ display: 'grid', gap: 10 }}>
+              {visible.map((contract: any) => <div key={contract.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16, flexWrap: 'wrap', padding: '14px 16px', borderBottom: '1px solid #E2E8F0', background: '#fff' }}>
+                <div><strong style={{ color: '#14213D' }}>{contract.role_title || contract.roleTitle || 'Engagement contract'}</strong><div style={{ marginTop: 4, color: '#64748B', fontSize: 13 }}>{contract.talentName || contract.talent_name || 'Talent'} · {contract.serviceType || contract.service_type || 'Service'} · {String(contract.status || 'pending').replace(/_/g, ' ')}</div></div>
+                <button type="button" onClick={() => setSelectedContractId(String(contract.id))} style={{ border: '1px solid #CBD7E5', borderRadius: 8, background: '#fff', color: '#1455C0', padding: '9px 13px', fontWeight: 750, cursor: 'pointer' }}>{contractsTab === 'action' ? 'Review Contract' : contractsTab === 'approval' ? 'View Submitted Document' : 'View Contract'}</button>
+              </div>)}
+            </section> : <div style={{ border: '1px dashed #D7DEE8', borderRadius: 12, padding: 20, color: '#64748B' }}>{empty}</div>;
+            })()}
           </div>
         );
       }
@@ -6188,19 +6384,21 @@ export default function ClientDashboard({
           <ClientSettingsPanel 
             currentUser={currentUser} 
             clientProfile={profile} 
+            organization={myOrganization}
             contracts={contracts} 
             onSaveSettings={async (settings) => {
-              if (profile) {
-                // Through the server. client_profiles has RLS off in the
-                // live database, so a browser update to it landed on any row
-                // whose id was supplied.
-                await apiFetch('/api/company', {
-                  method: 'PATCH',
-                  body: JSON.stringify({ settings })
-                });
-                // Also trigger sync
-              }
+              const response = await apiFetch('/api/company', { method: 'PATCH', body: JSON.stringify({ settings }) });
+              if (!response.ok) throw new Error('Your preferences could not be saved.');
+              if (profile) setClientProfiles?.(clientProfiles.map((item: any) => String(item.id) === String(profile.id) ? { ...item, settings } : item));
             }} 
+            onSaveProfile={async (changes) => {
+              const response = await apiFetch('/api/company', { method: 'PATCH', body: JSON.stringify(changes) });
+              if (!response.ok) throw new Error('Your account details could not be saved. Check your access and try again.');
+              const body = await response.json().catch(() => ({}));
+              if (body.profile && profile) setClientProfiles?.(clientProfiles.map((item: any) => String(item.id) === String(profile.id) ? { ...item, ...body.profile } : item));
+              if (body.organization && myOrganization) setOrganizations?.(organizations.map((item: any) => String(item.id) === String(myOrganization.id) ? { ...item, ...body.organization } : item));
+            }}
+            onOpenBilling={() => setActiveSection('billing')}
           />
         );
       case 'notifications':
@@ -6888,15 +7086,18 @@ export default function ClientDashboard({
                 paddingLeft: "20px",
               }}
             >
-              <img
-                src="https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?auto=format&fit=facearea&facepad=2&w=256&h=256&q=80"
-                alt=""
-                style={{
-                  width: "40px",
-                  height: "40px",
-                  borderRadius: "50%",
-                  objectFit: "cover",
-                }}
+              {/* A stock photograph of a stranger used to sit here, served
+                  from Unsplash, for every client on the platform. Nothing in
+                  the schema holds a company logo, so there was never an
+                  image to show and the placeholder was standing in for one
+                  that did not exist.
+
+                  Initials instead. The img is kept behind a check so that if
+                  a logo field is added later it simply appears; until then
+                  nobody is shown somebody else's face. */}
+              <CompanyMark
+                logoUrl={companyLogoUrl}
+                name={companyName || currentUser?.name}
               />
               <div>
                 <span
@@ -6907,7 +7108,7 @@ export default function ClientDashboard({
                     display: "block",
                   }}
                 >
-                  {currentUser?.name || "Alex Chen"}
+                  {currentUser?.name || "Your account"}
                 </span>
                 <span
                   style={{
@@ -6917,7 +7118,10 @@ export default function ClientDashboard({
                     marginTop: "1px",
                   }}
                 >
-                  {currentUser?.companyName || "Horizon Fintech"}
+                  {/* "Horizon Fintech" was the fallback. A client seeing
+                      another company's name on their own account is worse
+                      than seeing nothing. */}
+                  {companyName || "\u00A0"}
                 </span>
               </div>
             </div>
@@ -7614,38 +7818,10 @@ export default function ClientDashboard({
         </div>
       )}
 
-      {/* The offer, in full.
-
-          This lived inside renderRadar, which nothing calls any more: the
-          matched talents section renders MatchedTalentPanel instead. So
-          "Start offer" set the state and nothing mounted the drawer, and the
-          button did nothing at all. It belongs at the root, where it opens
-          from whichever screen asked for it. */}
-        {showHireModal && hireTarget && (
-          <MakeOfferDrawer
-            currentUser={currentUser}
-            request={hireTarget.request || selectedRequest}
-            talent={hireTarget}
-            matchId={hireTarget.matchId}
-            entryPoint={hireTarget.entryPoint}
-            onClose={() => {
-              setShowHireModal(false);
-              setHireTarget(null);
-            }}
-            onCreated={(offer) => {
-              // Reflected on the request straight away, so the decision
-              // prompt clears and the button stops offering to start
-              // another one.
-              const offerRequest = hireTarget.request || selectedRequest;
-              if (offerRequest && onRequestUpdated) {
-                onRequestUpdated({
-                  ...offerRequest,
-                  offers: [...((offerRequest as any).offers || []), offer]
-                });
-              }
-            }}
-          />
-        )}
+      {/* The offer is created on its own screen now, not in a drawer.
+          See renderSection: showHireModal puts CreateOfferWorkspace in
+          place of the section, so the client gets the full width and the
+          nav stays where it was. */}
 
       {/* Re-hire Past Hire Modal */}
       {showRehireModal && rehireTarget && (
@@ -8419,6 +8595,7 @@ export default function ClientDashboard({
           talent={scheduleModalData.talent}
           matchId={scheduleModalData.matchId}
           interviews={interviews}
+          defaultTimezone={myClientProfile?.settings?.preferences?.timezone || currentUser?.timezone}
           onClose={() => setScheduleModalData(null)}
           onRequested={(interview) => {
             if (interview && setInterviews) setInterviews([...interviews, interview]);
@@ -8565,5 +8742,59 @@ function ClientSignModal({
         </p>
       </div>
     </div>
+  );
+}
+
+
+/**
+ * A company's mark in the corner of the dashboard.
+ *
+ * Its logo if one exists, initials on a solid circle if not. The thing it
+ * replaces was a stock photograph of a man, served from Unsplash, shown to
+ * every client on the platform as though it were their own.
+ *
+ * The colour is derived from the name rather than random, so a company's
+ * mark is the same every time they sign in.
+ */
+function CompanyMark({ logoUrl, name }: { logoUrl?: string; name?: string }) {
+  const label = String(name || '').trim();
+
+  const initials = label
+    ? label.split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]?.toUpperCase()).join('')
+    : '';
+
+  if (logoUrl) {
+    return (
+      <img
+        src={logoUrl}
+        alt={label ? `${label} logo` : ''}
+        style={{
+          width: '40px', height: '40px', borderRadius: '8px',
+          objectFit: 'contain', background: '#FFFFFF',
+          border: '1px solid #DDE2EC'
+        }}
+      />
+    );
+  }
+
+  // No name either: an empty circle rather than a letter from nowhere.
+  const palette = ['#0047CC', '#14213D', '#1455C0', '#334155', '#0F766E', '#7C3AED'];
+  const seed = [...label].reduce((total, character) => total + character.charCodeAt(0), 0);
+  const background = initials ? palette[seed % palette.length] : '#E2E8F0';
+
+  return (
+    <span
+      aria-hidden={initials ? undefined : true}
+      title={label || undefined}
+      style={{
+        width: '40px', height: '40px', borderRadius: '50%',
+        background, color: '#FFFFFF',
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+        fontSize: '14px', fontWeight: 800, letterSpacing: '0.02em',
+        flexShrink: 0, userSelect: 'none'
+      }}
+    >
+      {initials}
+    </span>
   );
 }

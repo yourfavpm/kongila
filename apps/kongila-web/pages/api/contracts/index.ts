@@ -19,7 +19,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
 
     const supabase = getSupabaseClient();
-    const query = supabase.from('contracts').select('*').order('created_at', { ascending: false });
+    // No ORDER BY. The contracts table has never had a created_at column, in
+    // any environment, and Postgres rejects a whole query over one unknown
+    // column — so this answered "Could not load contracts" to every client
+    // and every candidate who opened the screen. Sorted below on a date the
+    // table actually carries.
+    const query = supabase.from('contracts').select('*');
     const { data, error } = actor.kind === 'talent'
       ? await query.eq('talent_id', actor.talentProfileId || actor.userId)
       : await query.in('client_id', await companyClientIds(actor));
@@ -29,6 +34,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       return res.status(500).json({ error: 'Could not load contracts' });
     }
 
+    const recency = (row: any) => {
+      const value = row?.executed_at || row?.signed_at || row?.updated_at || row?.start_date;
+      const at = value ? Date.parse(String(value)) : NaN;
+      return Number.isFinite(at) ? at : 0;
+    };
+    (data || []).sort((a: any, b: any) => recency(b) - recency(a));
+
     // This sent the raw rows, which carried both sides of the money (the
     // client's fee and agreement, the talent's pay, the placement fee) to
     // whichever party asked. The rows were also snake_case while the talent
@@ -36,6 +48,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // the list was always empty. Map with the same function as /api/db, then
     // keep only what this side of the contract may see.
     const rows = data || [];
+    const contractIds = rows.map((contract: any) => String(contract.id));
+    const { data: documents, error: documentsError } = contractIds.length
+      ? await supabase.from('contract_documents').select('*').in('contract_id', contractIds)
+      : { data: [], error: null };
+    if (documentsError) console.error('[contracts] document status lookup failed:', documentsError.message);
     const talentIds = Array.from(new Set(rows.map((c: any) => String(c.talent_id)).filter(Boolean)));
     const clientIds = Array.from(new Set(rows.map((c: any) => String(c.client_id)).filter(Boolean)));
     const [talentRes, profileRes] = await Promise.all([
@@ -56,13 +73,37 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const clientOrg = new Map<string, string>((profileRes.data || []).map((p: any) => [String(p.user_id), String(p.organization_id)] as [string, string]));
 
     const view = actor.kind === 'talent' ? contractForTalent : contractForClient;
+    const documentsByContract = new Map<string, any[]>();
+    for (const document of documents || []) {
+      const key = String(document.contract_id);
+      documentsByContract.set(key, [...(documentsByContract.get(key) || []), document]);
+    }
     const contracts = rows
       .filter((c: any) => actor.kind !== 'talent' || contractVisibleToTalent(c))
-      .map((c: any) => view(mapContractRow(c, {
+      .map((c: any) => {
+      const mapped = view(mapContractRow(c, {
       talentName: talentName.get(String(c.talent_id)) || '',
       clientName: orgName.get(clientOrg.get(String(c.client_id)) || '') || ''
-    })));
-    return res.status(200).json({ contracts });
+      }));
+      const docs = documentsByContract.get(String(c.id)) || [];
+      const ownAudience = actor.kind === 'talent' ? 'talent' : 'client';
+      const own = docs.find((document: any) => document.audience === ownAudience);
+      const other = docs.find((document: any) => document.audience !== ownAudience);
+      return {
+        ...mapped,
+        workflow: documentsError ? { available: false } : {
+          available: true,
+          ownDocumentStatus: own?.status || 'not_issued',
+          ownIssuedAt: own?.issued_at || own?.sent_at || null,
+          ownReturnedAt: own?.returned_at || null,
+          ownApprovedAt: own?.approved_at || null,
+          ownRejectionReason: own?.rejection_reason || null,
+          otherDocumentStatus: other?.status || 'not_issued',
+          otherApprovedAt: other?.approved_at || null
+        }
+      };
+    });
+    return res.status(200).json({ contracts, workflowAvailable: !documentsError });
   }
 
   // POST is retired.

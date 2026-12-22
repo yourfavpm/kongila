@@ -53,11 +53,23 @@ const blankLine = (): LineRow => ({
 export default function InvoiceBuilder({
   contractId,
   onClose,
-  onSaved
+  onSaved,
+  layout = 'modal'
 }: {
   contractId: string;
   onClose: () => void;
   onSaved?: (invoice: any) => void;
+  /**
+   * 'modal' is what this has always been, and what Finance still opens.
+   * 'page' drops the overlay and puts the preview in a column beside the
+   * form instead of in a second modal on top of the first — an invoice is
+   * long enough that reading it in a box over the fields you are editing
+   * means closing it to change anything.
+   *
+   * Only the shell changes. Every field, every calculation, the totals
+   * function shared with the server and the branded PDF are the same.
+   */
+  layout?: 'modal' | 'page';
 }) {
   const [context, setContext] = useState<any | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -231,23 +243,33 @@ export default function InvoiceBuilder({
     color: 'var(--text-muted)', display: 'block', marginBottom: 5
   };
 
-  return (
-    <div className="modal-overlay" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="modal-content" style={{ padding: 0, maxWidth: 1020, width: '95%', maxHeight: '92vh', display: 'flex', flexDirection: 'column' }}>
+  const onPage = layout === 'page';
 
-        <div style={{ padding: '20px 26px 16px', borderBottom: '1px solid #E2E8F0', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
-          <div>
-            <h2 style={{ fontSize: 18, fontWeight: 800, margin: 0 }}>New invoice</h2>
-            <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'var(--text-secondary)' }}>
-              {context?.billTo?.companyName
-                ? `For ${context.billTo.companyName}`
-                : 'Loading the client…'}
-              {context?.contract?.roleTitle ? ` · ${context.contract.roleTitle}` : ''}
-            </p>
-          </div>
-          <button type="button" onClick={onClose}
-            style={{ background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: 'var(--text-secondary)' }}>✕</button>
-        </div>
+  const heading = (
+    <div style={{
+      padding: onPage ? '0 0 16px' : '20px 26px 16px',
+      borderBottom: '1px solid #E2E8F0',
+      display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12
+    }}>
+      <div>
+        <h2 style={{ fontSize: 18, fontWeight: 800, margin: 0 }}>New invoice</h2>
+        <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'var(--text-secondary)' }}>
+          {context?.billTo?.companyName
+            ? `For ${context.billTo.companyName}`
+            : 'Loading the client…'}
+          {context?.contract?.roleTitle ? ` · ${context.contract.roleTitle}` : ''}
+        </p>
+      </div>
+      {!onPage && (
+        <button type="button" onClick={onClose}
+          style={{ background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: 'var(--text-secondary)' }}>✕</button>
+      )}
+    </div>
+  );
+
+  const body = (
+    <>
+      {heading}
 
         {loadError ? (
           <div style={{ padding: 26 }}>
@@ -481,6 +503,54 @@ export default function InvoiceBuilder({
             </button>
           </div>
         </div>
+    </>
+  );
+
+  // ── On its own page: the form on the left, what the client receives on
+  //    the right. The preview is the real PDF from the existing route, in
+  //    an iframe, so what is on screen is what is sent.
+  if (onPage) {
+    return (
+      <div style={{
+        display: 'grid',
+        gridTemplateColumns: previewUrl ? 'minmax(0, 1fr) minmax(0, 1fr)' : 'minmax(0, 1fr)',
+        gap: 24,
+        alignItems: 'start'
+      }}>
+        <div style={{ minWidth: 0 }}>{body}</div>
+
+        {previewUrl && (
+          <div style={{
+            position: 'sticky', top: 16, height: 'calc(100vh - 120px)',
+            display: 'flex', flexDirection: 'column',
+            border: '1px solid #E2E8F0', borderRadius: 12, overflow: 'hidden', background: '#FFF'
+          }}>
+            <div style={{
+              padding: '12px 16px', borderBottom: '1px solid #E2E8F0',
+              display: 'flex', justifyContent: 'space-between', alignItems: 'center'
+            }}>
+              <strong style={{ fontSize: 13 }}>What the client receives</strong>
+              <span style={{ display: 'flex', gap: 10 }}>
+                <a href={previewUrl} target="_blank" rel="noreferrer"
+                  style={{ fontSize: 12, fontWeight: 700, color: '#1455C0' }}>
+                  Open full size
+                </a>
+                <button type="button" onClick={closePreview}
+                  style={{ background: 'none', border: 'none', fontSize: 16, cursor: 'pointer', color: 'var(--text-secondary)' }}>✕</button>
+              </span>
+            </div>
+            <iframe title="Invoice preview" src={previewUrl} style={{ flex: 1, border: 0, width: '100%' }} />
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ── The modal, unchanged. Finance opens it this way.
+  return (
+    <div className="modal-overlay" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+      <div className="modal-content" style={{ padding: 0, maxWidth: 1020, width: '95%', maxHeight: '92vh', display: 'flex', flexDirection: 'column' }}>
+        {body}
       </div>
 
       {previewUrl && (

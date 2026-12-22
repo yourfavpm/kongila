@@ -39,7 +39,7 @@ export type ClientRole = typeof CLIENT_ROLES[number];
 
 /** Every section the client portal can show. */
 export const CLIENT_SECTIONS = [
-  'dashboard', 'company', 'requests', 'radar', 'scheduling', 'contracts',
+  'dashboard', 'company', 'requests', 'radar', 'scheduling', 'offers', 'team', 'contracts',
   'billing', 'remotan', 'messaging', 'notifications', 'profile', 'support'
 ] as const;
 
@@ -51,7 +51,16 @@ const SECTION_LABELS: Record<ClientSectionKey, string> = {
   requests: 'Hiring requests',
   radar: 'Matched talent',
   scheduling: 'Interviews',
-  contracts: 'My team',
+  // Where an offer has got to. A client used to find out by going back to
+  // Matched Talents and reading a status chip on a candidate card, which
+  // says nothing about why an offer has sat with Kongila for three days.
+  offers: 'Offers',
+  // Two different things, and they were one nav item. `team` is the people
+  // working for this client; `contracts` is the agreements behind them. A
+  // contract waiting to be signed is a job to do, and it was buried under a
+  // list of people already working.
+  team: 'My team',
+  contracts: 'Contracts & agreements',
   billing: 'Billing',
   remotan: 'Remotan',
   messaging: 'Messages',
@@ -202,7 +211,7 @@ export const CLIENT_ROLE_PERMISSIONS: Record<ClientRole, string[]> = {
   // offer they are making.
   hiring_manager: [
     'view:dashboard', 'view:company', 'view:requests', 'view:radar',
-    'view:scheduling', 'view:contracts', 'view:remotan',
+    'view:scheduling', 'view:offers', 'view:team', 'view:contracts', 'view:remotan',
     'view:messaging', 'view:notifications', 'view:profile', 'view:support',
     'requests.create', 'requests.manage', 'matches.decide', 'interviews.manage',
     'offers.create', 'engagements.manage', 'support.manage'
@@ -222,7 +231,7 @@ export const CLIENT_ROLE_PERMISSIONS: Record<ClientRole, string[]> = {
   // which is why only two roles reach them.
   viewer: [
     'view:dashboard', 'view:company', 'view:requests', 'view:radar',
-    'view:scheduling', 'view:contracts', 'view:remotan',
+    'view:scheduling', 'view:offers', 'view:team', 'view:contracts', 'view:remotan',
     'view:messaging', 'view:notifications', 'view:profile', 'view:support'
   ]
 };

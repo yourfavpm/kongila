@@ -118,7 +118,7 @@ const TALENT_PRIVATE_FIELDS = [
 const CONTRACT_SHARED_FIELDS = [
   'id', 'offerId', 'matchId', 'requestId', 'reference_number', 'referenceNumber',
   'clientId', 'clientName', 'talentId', 'talentName',
-  'serviceType', 'roleTitle', 'role', 'engagementModel', 'rateType',
+  'serviceType', 'roleTitle', 'role', 'engagementModel', 'rateType', 'paymentPeriod', 'currency',
   'startDate', 'endDate', 'status', 'signedAt', 'createdAt',
   'rating', 'qualityOfWork', 'communication', 'timeliness',
   'performanceScore', 'terminationReason'

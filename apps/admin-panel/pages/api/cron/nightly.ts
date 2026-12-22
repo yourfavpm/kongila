@@ -5,6 +5,7 @@ import {
   activateDueContracts,
   alertUpcomingInvoices,
   issueDueRecurringInvoices,
+  expireLapsedOffers,
   secretsMatch,
   bearerFrom
 } from '@kongila/database';
@@ -120,7 +121,21 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     recurring = { error: error?.message || 'The recurring invoice pass threw.' };
   }
 
+  // Offers the candidate never answered. talent_response_deadline has been
+  // set since dispatch existed and nothing ever read it, so a lapsed offer
+  // stayed at 'sent_to_talent' for ever: the role's headcount stayed
+  // occupied, the client's screen said the candidate was still deciding
+  // months later, and the queue filled with rows nobody could action.
+  let offers: any = null;
+  try {
+    const result = await expireLapsedOffers(now);
+    offers = result.ok ? result.data : { error: result.error };
+    warnings.push(...(result.warnings || []));
+  } catch (error: any) {
+    offers = { error: error?.message || 'The offer expiry pass threw.' };
+  }
+
   return res.status(200).json({
-    ranAt: now.toISOString(), invoices, documents, contracts, upcoming, recurring, warnings
+    ranAt: now.toISOString(), invoices, documents, contracts, upcoming, recurring, offers, warnings
   });
 }

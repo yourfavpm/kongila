@@ -89,6 +89,30 @@ export const UPLOAD_KINDS = {
     types: ['image/png', 'image/jpeg', 'image/webp', 'image/heic']
   },
 
+  /**
+   * A client's supporting document on an offer.
+   *
+   * The client's own folder, so one company cannot write over another's.
+   * Operations may upload here too, because a reviewer sometimes receives a
+   * document by email and needs it on the offer rather than in their inbox.
+   * Not the candidate: the candidate is shown the terms, not the commercial
+   * paperwork behind them.
+   */
+  offer_attachment: {
+    bucket: 'documents',
+    folder: (actor: Actor) => `offer-attachments/${actor.userId}`,
+    allow: (actor: Actor) => actor.kind === 'client' || actor.kind === 'admin',
+    maxBytes: 15 * 1024 * 1024,
+    types: [
+      'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'text/plain', 'text/csv',
+      'image/png', 'image/jpeg', 'image/webp'
+    ]
+  },
+
   compliance_document: {
     bucket: 'compliance-documents',
     folder: () => 'templates',

@@ -73,16 +73,66 @@ alter table public.operator_invitations
     'ops_manager', 'finance', 'skill_assessor'));
 
 
--- ── 5. Candidate ownership ─────────────────────────────────────────────────
+-- ── 5. Candidate ownership, which has never had a column ──────────────────
 --
--- talent_manager_id is what decides whose book a candidate is in, and a
--- recruiter can hold one too — that is what lets them work a new applicant
--- through early vetting before handing them over.
+-- talent_manager_id is what decides whose book a candidate is in. The code
+-- has read it from talent_profiles since 9 November — index.ts calls it "the
+-- column that arrives with 2026-11-11" — and that migration was never
+-- written. So the column does not exist, and until now the only place an
+-- owner was ever recorded was inside the JSON envelope in the bio text.
 --
--- An unassigned candidate is now visible to every talent manager rather than
--- to nobody, so this is no longer a candidate nobody can see. It is still
--- worth knowing how many there are.
+-- The effect was worse than a missing feature. scopeForTalentManager
+-- filtered candidates on an owner that was always null, so a talent manager
+-- opening the portal saw no candidates at all — not their own, not anyone's.
+-- The role has been unusable for as long as it has existed.
+--
+-- The column, and the owners already recorded in the envelope moved onto it.
 
+alter table public.talent_profiles
+  add column if not exists talent_manager_id text;
+
+do $$
+begin
+  if not exists (
+    select 1 from information_schema.table_constraints
+     where constraint_name = 'talent_profiles_talent_manager_id_fkey'
+       and table_name = 'talent_profiles'
+  ) then
+    alter table public.talent_profiles
+      add constraint talent_profiles_talent_manager_id_fkey
+      foreign key (talent_manager_id) references public.users(id) on delete set null;
+  end if;
+end $$;
+
+comment on column public.talent_profiles.talent_manager_id is
+  'The operator who owns this candidate. Null means unassigned, which every talent manager and recruiter can see so somebody can pick them up.';
+
+-- Owners recorded in the bio envelope, moved onto the column. The envelope
+-- is the JSON object the bio starts with; telemetry.talentManagerId is where
+-- assignTalentManager has been writing while there was nowhere else to put
+-- it. A bio that is prose rather than JSON is skipped by the guard.
+update public.talent_profiles
+   set talent_manager_id = (bio::jsonb -> 'telemetry' ->> 'talentManagerId')
+ where talent_manager_id is null
+   and bio like '{"__kongila":%'
+   and (bio::jsonb -> 'telemetry' ->> 'talentManagerId') is not null;
+
+-- An id in the envelope that is not an operator any more would fail the
+-- foreign key above, so anything that did not match is cleared rather than
+-- left pointing at nobody.
+update public.talent_profiles
+   set talent_manager_id = null
+ where talent_manager_id is not null
+   and talent_manager_id not in (select id from public.users);
+
+create index if not exists talent_profiles_talent_manager_idx
+  on public.talent_profiles (talent_manager_id);
+
+grant select (talent_manager_id) on public.talent_profiles to anon, authenticated;
+
+-- How many candidates nobody is looking after. Visible to every talent
+-- manager and recruiter now rather than to nobody, so this is a worklist
+-- rather than a leak.
 select count(*) filter (where talent_manager_id is null) as unassigned,
        count(*)                                          as total
   from public.talent_profiles;

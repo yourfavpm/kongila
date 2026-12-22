@@ -1,12 +1,12 @@
 import { apiFetch } from '../lib/apiFetch';
 import { uploadFile } from '../lib/uploadFile';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useReducer } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import Head from 'next/head';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
-import { GlassCard, Badge, NeonButton } from '@kongila/ui';
-import { formatCurrency, formatDate, getGradeColor, viewerTimeZone, wallClockToUtc, TIMEZONE_OPTIONS } from '@kongila/utils';
+import { GlassCard, Badge, NeonButton, WorkspaceSkeleton, MascotNotice } from '@kongila/ui';
+import { formatCurrency, formatDate, getGradeColor, viewerTimeZone, wallClockToUtc, TIMEZONE_OPTIONS, initialWorkspaceLoadState, workspaceLoadReducer, isLatestRequest } from '@kongila/utils';
 import { 
   TalentProfile, ServiceRequest, Match, Contract, ServiceType, calculateTalentProfileCompletion, hasCoreTalentProfileChanges
 } from '@kongila/shared-types';
@@ -169,6 +169,7 @@ export default function KongilaWeb({
   const [requests, setRequests] = useState<ServiceRequest[]>([]);
   const [matches, setMatches] = useState<Match[]>([]);
   const [contracts, setContracts] = useState<Contract[]>([]);
+  const [contractsError, setContractsError] = useState<string | null>(null);
   const [invoices, setInvoices] = useState<any[]>([]);
   const [conversations, setConversations] = useState<any[]>([]);
   const [messages, setMessages] = useState<any[]>([]);
@@ -203,24 +204,15 @@ export default function KongilaWeb({
   // portal was an empty one that filled in a second or two later. The
   // landing page is deliberately not gated on this — it has nothing to wait
   // for and should appear at once.
-  const [dataReady, setDataReady] = useState(false);
+  const [workspaceLoad, dispatchWorkspaceLoad] = useReducer(workspaceLoadReducer, initialWorkspaceLoadState);
+  const dataReady = workspaceLoad.ready;
+  const hasLoadedResourceData = workspaceLoad.hasData;
+  const dataLoadError = workspaceLoad.error;
+  const isRefreshingResourceData = workspaceLoad.refreshing;
+  const dataSyncGenerationRef = useRef(0);
+  const dataSyncAbortRef = useRef<AbortController | null>(null);
 
-  // A loading gate must never be able to trap someone.
-  //
-  // dataReady flips in exactly one place: when the first load finishes. If
-  // that request hangs — a cold function, a route that never answers — it
-  // never flips, and the person sits on a loading screen for ever with no
-  // way forward. That is what took the admin portal down: not a failure to
-  // sign in, but a sign-in that succeeded into a screen that never resolved.
-  //
-  // The portal now gives up waiting and renders regardless. Empty lists that
-  // fill in a moment later are a far smaller problem than a door that will
-  // not open, and the data layer reports its own errors.
-  useEffect(() => {
-    if (dataReady) return;
-    const giveUp = setTimeout(() => setDataReady(true), 8000);
-    return () => clearTimeout(giveUp);
-  }, [dataReady]);
+  // The shared load reducer transitions only when a request starts, succeeds, or fails. A slow pending request remains loading.
 
 
   // Assessment state for talent-side
@@ -248,6 +240,7 @@ export default function KongilaWeb({
   
   // Talent Wizard Steps (1 to 5)
   const [talentWizardStep, setTalentWizardStep] = useState(1);
+  const [draftSaveStatus, setDraftSaveStatus] = useState<'idle' | 'unsaved' | 'saving' | 'saved' | 'error'>('idle');
   const [furthestWizardStep, setFurthestWizardStep] = useState(1);
   const [wizardStepErrors, setWizardStepErrors] = useState<string[]>([]);
   const [talentOnboardingData, setTalentOnboardingData] = useState({
@@ -650,10 +643,11 @@ export default function KongilaWeb({
 
   // Sync with central filesystem DB
   const syncFromDb = async () => {
-    // Safety timeout to prevent infinite loading if promises hang
-    const safetyTimeout = setTimeout(() => {
-      setLoading(false);
-    }, 30000);
+    const generation = ++dataSyncGenerationRef.current;
+    dataSyncAbortRef.current?.abort();
+    const controller = new AbortController();
+    dataSyncAbortRef.current = controller;
+    dispatchWorkspaceLoad({ type: 'start' });
 
     try {
       const resourceNames = [
@@ -667,14 +661,19 @@ export default function KongilaWeb({
       // readDbAsync server side — every table read, the whole snapshot scoped
       // and signed — to return a single array. The batch route does that work
       // once for all of them.
-      const resourceRes = await apiFetch(`/api/resources?names=${resourceNames.join(',')}`).catch(() => null);
-      const resourceBody = resourceRes?.ok ? await resourceRes.json().catch(() => ({})) : {};
+      const resourceRes = await apiFetch(`/api/resources?names=${resourceNames.join(',')}`, { signal: controller.signal });
+      const resourceBody = await resourceRes.json().catch(() => ({}));
+      if (!resourceRes.ok) throw new Error(resourceBody?.error || `Workspace data could not be loaded (${resourceRes.status}).`);
+      if (!resourceBody?.data || typeof resourceBody.data !== 'object') throw new Error('The workspace data service returned an invalid response.');
+      const missingResources = resourceNames.filter(name => !Array.isArray(resourceBody.data[name]));
+      if (missingResources.length) throw new Error(`Workspace data is incomplete. Retry the load (${missingResources.length} data groups missing).`);
       const resourceData = Object.fromEntries(
         resourceNames.map(name => [
           name,
           Array.isArray(resourceBody?.data?.[name]) ? resourceBody.data[name] : []
         ])
       );
+      if (!isLatestRequest(dataSyncGenerationRef.current, generation)) return;
       const res = { ok: true, json: async () => resourceData } as Response;
 
       if (res && res.ok) {
@@ -692,10 +691,21 @@ export default function KongilaWeb({
         setTalents(dbData.talents || []);
         
         const activeUser = currentUserRef.current;
+        if (activeUser?.role === 'client' || activeUser?.role === 'talent') {
+          try {
+            const contractResponse = await apiFetch('/api/contracts', { signal: controller.signal });
+            const contractBody = await contractResponse.json().catch(() => ({}));
+            if (!contractResponse.ok) throw new Error(contractBody.error || `Could not load contracts (${contractResponse.status}).`);
+            setContracts(Array.isArray(contractBody.contracts) ? contractBody.contracts : []);
+            setContractsError(contractBody.workflowAvailable === false ? 'Contract document status is unavailable. Open a contract and retry its workspace.' : null);
+          } catch (error: any) {
+            setContractsError(error?.message || 'Could not load contracts.');
+          }
+        }
         // Client requests are read through the authenticated resource API.
         // The browser must not query the table directly.
         const requestResponse = activeUser?.role === 'client'
-          ? await apiFetch('/api/requests')
+          ? await apiFetch('/api/requests', { signal: controller.signal })
           : null;
         const requestBody = requestResponse?.ok
           ? await requestResponse.json().catch(() => ({}))
@@ -705,7 +715,7 @@ export default function KongilaWeb({
           status: coerceRequestStatus(request.status)
         }));
         const supportResponse = activeUser?.role === 'client' || activeUser?.role === 'talent'
-          ? await apiFetch('/api/support')
+          ? await apiFetch('/api/support', { signal: controller.signal })
           : null;
         const supportBody = supportResponse?.ok
           ? await supportResponse.json().catch(() => ({}))
@@ -729,7 +739,7 @@ export default function KongilaWeb({
         // client_id filter only when the role string read 'client', so any
         // other session received every invoice on the platform.
         try {
-          const invoiceRes = await apiFetch('/api/finance');
+          const invoiceRes = await apiFetch('/api/finance', { signal: controller.signal });
           if (invoiceRes.ok) {
             const body = await invoiceRes.json();
             const linesByInvoice = new Map<string, any[]>();
@@ -743,13 +753,14 @@ export default function KongilaWeb({
               lineItems: linesByInvoice.get(inv.id) || []
             })));
           } else {
-            // A candidate has no invoices, which is a 403 rather than an
-            // error worth showing. Either way, show none.
-            setInvoices([]);
+            // Keep the scoped batch snapshot if this specialised finance
+            // route is unavailable to the current portal role.
+            setInvoices(dbData.invoices || []);
           }
         } catch {
-          setInvoices([]);
+          setInvoices(dbData.invoices || []);
         }
+        if (!isLatestRequest(dataSyncGenerationRef.current, generation)) return;
 
         // Matches come from the scoped resource API. This used to select the
         // whole matches table with the anon key, unordered by owner, so
@@ -771,8 +782,9 @@ export default function KongilaWeb({
         // The snapshot stays as the fallback, merged by id, so a row either
         // source has still appears.
         const interviewResponse = activeUser?.role === 'client' || activeUser?.role === 'talent'
-          ? await apiFetch('/api/interviews').catch(() => null)
+          ? await apiFetch('/api/interviews', { signal: controller.signal }).catch(() => null)
           : null;
+        if (!isLatestRequest(dataSyncGenerationRef.current, generation)) return;
         const interviewBody = interviewResponse?.ok
           ? await interviewResponse.json().catch(() => ({}))
           : {};
@@ -799,13 +811,18 @@ export default function KongilaWeb({
         setTalentSkillAssessments(dbData.talentSkillAssessments || []);
         setSkillAssessmentResults(dbData.skillAssessmentResults || []);
         setWorkSimulationTasks(dbData.workSimulationTasks || []);
+        dispatchWorkspaceLoad({ type: 'success' });
       }
-    } catch (e) {
+    } catch (e: any) {
+      if (!isLatestRequest(dataSyncGenerationRef.current, generation)) return;
       console.error('Failed to sync DB', e);
+      if (e?.name !== 'AbortError') dispatchWorkspaceLoad({ type: 'failure', error: 'Workspace data could not be loaded. Please check your connection and retry.' });
     } finally {
-      clearTimeout(safetyTimeout);
-      setLoading(false);
-      setDataReady(true);
+
+      if (isLatestRequest(dataSyncGenerationRef.current, generation)) {
+        setLoading(false);
+
+      }
     }
   };
 
@@ -1042,6 +1059,34 @@ export default function KongilaWeb({
         // marketing page with the sign-in screen. Only react when this tab
         // intentionally entered auth/workspace, or had an active portal user.
         if (!sessionRestoreStartedRef.current && !currentUserRef.current) return;
+        dataSyncAbortRef.current?.abort();
+        dataSyncGenerationRef.current += 1;
+        dispatchWorkspaceLoad({ type: 'reset' });
+        setOrganizations([]);
+        setClientProfiles([]);
+        setUsers([]);
+        setTalents([]);
+        setRequests([]);
+        setMatches([]);
+        setContracts([]);
+        setContractsError(null);
+        setInvoices([]);
+        setConversations([]);
+        setMessages([]);
+        setNotifications([]);
+        setRehireRequests([]);
+        setInterviews([]);
+        setDocuments([]);
+        setRequestActivityLogs([]);
+        setSupportTickets([]);
+        setAssessments([]);
+        setAssessmentCategories([]);
+        setAssessmentQuestions([]);
+        setTalentSkillAssessments([]);
+        setSkillAssessmentResults([]);
+        setWorkSimulationTasks([]);
+        setTalentOffers([]);
+        setDraftSaveStatus('idle');
         currentUserRef.current = null;
         setCurrentUser(null);
         setAuthView('login');
@@ -1149,6 +1194,8 @@ export default function KongilaWeb({
       .subscribe();
 
     return () => {
+      dataSyncAbortRef.current?.abort();
+      dataSyncGenerationRef.current += 1;
       stopPolling();
       if (syncTimer !== null) clearTimeout(syncTimer);
       if (typeof document !== 'undefined') {
@@ -1539,9 +1586,13 @@ export default function KongilaWeb({
 
   // Persists partial onboarding state to talent_profiles.bio as a draft envelope.
   // Called whenever the user advances a step so they can resume if they leave.
+  const draftSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const draftSaveGenerationRef = useRef(0);
   const saveDraftOnboarding = async (step: number, data: typeof talentOnboardingData) => {
     const userId = currentUser?.id;
-    if (!userId) return;
+    if (!userId) return false;
+    const generation = ++draftSaveGenerationRef.current;
+    setDraftSaveStatus('saving');
     try {
       // Through the server. The draft lives in the bio column, and the
       // same upsert used to carry the whole row, so a half-finished signup
@@ -1551,13 +1602,22 @@ export default function KongilaWeb({
       // deliberate choice. It is interface state, not a fact about the
       // candidate, so it does not go to the server.
       const { currencyTouched, ...draftData } = data as any;
-      await apiFetch('/api/profile/talent', {
-        method: 'PATCH',
-        body: JSON.stringify({ action: 'draft', step, data: draftData })
+      const save = draftSaveQueueRef.current.catch(() => {}).then(async () => {
+        const response = await apiFetch('/api/profile/talent', {
+          method: 'PATCH',
+          body: JSON.stringify({ action: 'draft', step, data: draftData })
+        });
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(response.status >= 500 ? 'Your progress could not be saved right now. Please retry.' : body?.error || 'Your progress could not be saved.');
       });
+      draftSaveQueueRef.current = save.then(() => undefined, () => undefined);
+      await save;
+      if (generation === draftSaveGenerationRef.current) setDraftSaveStatus('saved');
+      return true;
     } catch (e) {
-      // Non-critical — draft save failure should not block user
+      if (generation === draftSaveGenerationRef.current) setDraftSaveStatus('error');
       console.warn('[Onboarding] Draft save failed:', e);
+      return false;
     }
   };
 
@@ -1583,6 +1643,7 @@ export default function KongilaWeb({
     // the moment between the view opening and restoration finishing.
     if (onboardingSeededForRef.current !== currentUser.id) return;
 
+    setDraftSaveStatus('unsaved');
     if (draftSaveTimerRef.current) clearTimeout(draftSaveTimerRef.current);
     draftSaveTimerRef.current = setTimeout(() => {
       draftSaveTimerRef.current = null;
@@ -3119,7 +3180,12 @@ export default function KongilaWeb({
                 <span style={{ fontSize: '20px' }}>🧙‍♂️</span>
                 <h2 style={{ fontSize: '20px', fontWeight: 800 }}>Talent Onboarding Wizard</h2>
               </div>
-              <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>Step {talentWizardStep} of 5</div>
+              <div style={{ display: 'grid', justifyItems: 'end', gap: 4, fontSize: '13px', color: 'var(--text-muted)' }}>
+                <span>Step {talentWizardStep} of 5</span>
+                <span role="status" aria-live="polite" style={{ color: draftSaveStatus === 'error' ? '#DC6B6B' : draftSaveStatus === 'saved' ? '#72C99A' : 'var(--text-muted)', fontSize: 11 }}>
+                  {draftSaveStatus === 'saving' ? 'Saving progress…' : draftSaveStatus === 'saved' ? 'Progress saved' : draftSaveStatus === 'unsaved' ? 'Unsaved changes' : draftSaveStatus === 'error' ? <><span>Save failed. Your entries are still here. </span><button type="button" onClick={() => void saveDraftOnboarding(talentWizardStep, talentOnboardingData)} style={{ border: 0, padding: 0, background: 'transparent', color: 'inherit', textDecoration: 'underline', cursor: 'pointer' }}>Retry</button></> : 'Progress saves automatically'}
+                </span>
+              </div>
             </div>
 
             {/* Wizard Steps Timeline */}
@@ -4160,10 +4226,24 @@ export default function KongilaWeb({
         {/* FULL PORTALS: ACTIVE TALENT WORKSPACE                                  */}
         {/* ====================================================================== */}
         {currentUser && currentUser.role === 'talent' && !authView && !clientIntakeActive && activeTab === 'talent' && !dataReady && (
-          <MascotLoader message="Loading your workspace" />
+          <WorkspaceSkeleton title="Loading your talent workspace" />
         )}
 
-        {currentUser && currentUser.role === 'talent' && !authView && !clientIntakeActive && activeTab === 'talent' && dataReady && (
+        {currentUser && dataLoadError && hasLoadedResourceData && !authView && (
+          <div role="status" style={{ margin: '12px auto', maxWidth: 1100, padding: '10px 14px', borderRadius: 9, border: '1px solid #EBCB8A', background: '#FFFAED', color: '#75551A', fontSize: 13 }}>
+            Refresh did not complete: {dataLoadError} Existing data is still shown. <button type="button" onClick={() => void syncFromDb()} style={{ marginLeft: 8, border: 0, background: 'transparent', color: '#174FB8', fontWeight: 700, cursor: 'pointer' }}>Retry</button>
+          </div>
+        )}
+        {currentUser && isRefreshingResourceData && hasLoadedResourceData && !dataLoadError && !authView && (
+          <div role="status" style={{ margin: '8px auto', maxWidth: 1100, color: '#64748B', fontSize: 12 }}>Refreshing workspace data… Your current records remain available.</div>
+        )}
+        {currentUser && dataReady && !hasLoadedResourceData && dataLoadError && !authView && (
+          <section role="alert" style={{ margin: '40px auto', maxWidth: 620, padding: 24, border: '1px solid #E2E8F0', borderRadius: 12, background: '#fff', color: '#14213D' }}>
+            <MascotNotice state="failed" title="We couldn’t load your workspace" detail="Check your connection and try again. Your records will appear once the server responds." action={<button type="button" onClick={() => { void syncFromDb(); }} className="btn-primary">Retry loading</button>} />
+          </section>
+        )}
+
+        {currentUser && currentUser.role === 'talent' && !authView && !clientIntakeActive && activeTab === 'talent' && dataReady && hasLoadedResourceData && (
           <TalentDashboard
             currentUser={currentUser}
             talentProfile={getCurrentTalentProfile()}
@@ -4192,6 +4272,7 @@ export default function KongilaWeb({
             workSimulationTasks={workSimulationTasks}
             onSignOut={handleSignOut}
             onUpdateProfile={handleUpdateProfile}
+            onProfileSettingsSaved={(profileId, settings) => setTalents(previous => previous.map(item => String(item.id) === profileId ? { ...item, settings: settings as any } : item))}
             onUpdateMatch={handleUpdateMatch}
             onUpdateDocument={async (updatedDoc) => {
               const updatedDocs = documents.map((d: any) => d.id === updatedDoc.id ? updatedDoc : d);
@@ -4323,19 +4404,23 @@ export default function KongilaWeb({
         {/* FULL PORTALS: ACTIVE CLIENT DASHBOARD (Clients only) */}
         {/* ====================================================================== */}
         {currentUser && currentUser.role === 'client' && !authView && !clientIntakeActive && activeTab === 'client' && !dataReady && (
-          <MascotLoader message="Loading your workspace" />
+          <WorkspaceSkeleton title="Loading your client workspace" />
         )}
 
-        {currentUser && currentUser.role === 'client' && !authView && !clientIntakeActive && activeTab === 'client' && dataReady && (
+        {currentUser && currentUser.role === 'client' && !authView && !clientIntakeActive && activeTab === 'client' && dataReady && hasLoadedResourceData && (
           <ClientDashboard
             currentUser={currentUser}
             organizations={organizations}
+            setOrganizations={setOrganizations}
             clientProfiles={clientProfiles}
+            setClientProfiles={setClientProfiles}
             users={users}
             requestActivityLogs={requestActivityLogs}
             requests={requests}
             matches={matches}
             contracts={contracts}
+            contractsError={contractsError}
+            onRetryContracts={() => void syncFromDb()}
             talents={talents}
             invoices={invoices}
             conversations={conversations}

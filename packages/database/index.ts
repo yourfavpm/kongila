@@ -557,6 +557,8 @@ export function mapContractRow(c: any, names: { clientName?: string; talentName?
     status: mapContractStatusFromDb(c.status),
     signedAt: c.signed_at,
     rateType: c.rate_type || 'Monthly',
+    paymentPeriod: c.payment_period || null,
+    currency: c.currency || 'USD',
     rateAmount: Number(c.rate_amount || 0),
     totalEarned: Number(c.total_earned || 0),
     invoicedBalance: Number(c.invoiced_balance || 0),
@@ -2294,6 +2296,20 @@ export * from './matchService';
 // -- Company ------------------------------------------
 // A client editing their own organisation and contact details.
 export * from './companyService';
+
+// -- Offers -------------------------------------------
+// Drafts, submission, the operator's four decisions, withdrawal and the
+// offer's own history. Approval and dispatch are two acts here, so an offer
+// cannot reach a candidate without a record of somebody agreeing to its
+// terms, and terms that move after approval send it back for review.
+export * from './offerService';
+
+// -- A hiring request's own history -------------------
+// audit_logs has entity_type and entity_id and the request routes filled in
+// neither, so a request's past could only be found by matching prose. The
+// routes write them now and this reads them, with the old free-text scan as
+// a fallback for everything written before.
+export * from './requestActivityService';
 
 // -- A client's own team ------------------------------
 // Colleagues in a client company, what each of them may do, and the

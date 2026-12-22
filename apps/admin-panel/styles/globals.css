@@ -23,6 +23,19 @@
   --bg-primary: #F5F7FA;     /* Light Grey (60% Neutral space) */
   --bg-secondary: #FFFFFF;   /* White card surface */
   --bg-tertiary: #F5F7FA;    /* Light Grey soft surface */
+
+  /*
+   * --bg-card was never defined, and components kept reaching for it:
+   * the dashboard's panels and tiles, both pipeline tables, the grade
+   * donut's inner circle and the rejection dialog all wrote against it.
+   * An undefined custom property resolves to nothing, so every one of
+   * those surfaces was transparent — outlined boxes with no fill, sitting
+   * on the page's grey, which is why those screens read as washed out.
+   *
+   * It is defined here rather than only renamed at each call site, so
+   * anything still reaching for it gets the surface it expected.
+   */
+  --bg-card: var(--bg-secondary);
   
   /* Remapped Accent Theme Tokens for full compatibility */
   --accent-purple: var(--kongila-blue);
@@ -1173,3 +1186,10 @@ img { max-width: 100%; height: auto; }
 .kongila-document strong {
   font-weight: 700;
 }
+
+/* Shared semantic design tokens */
+.kongila-workspace-skeleton{box-sizing:border-box;width:min(1100px,100%);min-height:70vh;margin:0 auto;padding:36px 28px;display:flex;flex-direction:column;gap:20px}.kongila-skeleton-heading{display:grid;gap:10px}.kongila-skeleton-heading i:first-child{width:min(260px,60%);height:29px}.kongila-skeleton-heading i:last-child{width:min(460px,80%);height:14px}.kongila-skeleton-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.kongila-skeleton-metrics i{height:80px}.kongila-skeleton-body{display:grid;grid-template-columns:minmax(180px,.7fr) minmax(0,2fr);gap:16px;margin-top:4px}.kongila-skeleton-body>i{height:280px}.kongila-skeleton-body>div{display:grid;align-content:start;gap:12px}.kongila-skeleton-body>div i{height:76px}@media(max-width:620px){.kongila-workspace-skeleton{padding:24px 16px}.kongila-skeleton-metrics{grid-template-columns:1fr 1fr}.kongila-skeleton-body{grid-template-columns:1fr}.kongila-skeleton-body>i{height:90px}}
+:root { --brand-primary:#0047CC; --brand-primary-hover:#003BA8; --brand-secondary:#0B776F; --accent-sky:#EAF4FF; --accent-teal:#E8F7F3; --accent-green:#16805D; --accent-green-soft:#EAF7F0; --accent-warning:#A86508; --accent-warning-soft:#FFF5DF; --accent-error:#B44545; --accent-error-soft:#FFF0EE; --accent-info:#2D69B2; --accent-info-soft:#EDF5FF; --accent-lavender:#F1EEFF; --surface-warm:#FFFEFC; --surface-muted:#F5F7FA; --border-subtle:#E4E8EF; --focus-ring:0 0 0 3px rgba(0,71,204,.2); }
+:focus-visible { outline:3px solid rgba(0,71,204,.58); outline-offset:2px; }
+.glass-panel { background:var(--surface-warm); border-color:var(--border-subtle); box-shadow:0 2px 10px rgba(24,39,62,.045); }
+.glass-panel:hover { border-color:#B6C8E2; box-shadow:0 8px 22px rgba(24,39,62,.075); }

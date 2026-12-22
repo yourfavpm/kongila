@@ -7,14 +7,18 @@ import {
   sendContractFile,
   approveSignedContract,
   rejectSignedContract,
-  listContractsInProgress
+  listContractsInProgress,
+  listAllContracts,
+  contractActivity
 } from '@kongila/database';
 
 /**
  * Contracts as uploaded documents, from the operator's side.
  *
  * GET                                     every contract still being prepared
+ * GET  ?view=all                           every contract, at any stage
  * GET  ?contractId=…                      both documents on one contract
+ * GET  ?contractId=…&view=activity        what has happened to it, in order
  * POST { action: 'start', offerId }        opens the flow for an accepted offer
  * POST { action: 'attach', contractId, audience, fileUrl, fileName, fileSize }
  * POST { action: 'send', contractId, audience, deadline? }
@@ -30,9 +34,17 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   if (req.method === 'GET') {
     const contractId = String(req.query.contractId || '');
+    // ?view=all is the Contracts overview, which covers the whole lifecycle.
+    // The bare GET stays as it was: the Offer Queue asks for what is still
+    // being prepared and does not want executed contracts in the list.
+    const view = String(req.query.view || '');
     const result = contractId
-      ? await getContractUploads(actor, contractId)
-      : await listContractsInProgress(actor);
+      ? view === 'activity'
+        ? await contractActivity(actor, contractId)
+        : await getContractUploads(actor, contractId)
+      : view === 'all'
+        ? await listAllContracts(actor)
+        : await listContractsInProgress(actor);
 
     if (!result.ok) return res.status(result.status).json({ error: result.error });
     res.setHeader('Cache-Control', 'private, no-store');

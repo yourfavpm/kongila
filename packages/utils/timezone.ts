@@ -303,16 +303,18 @@ export function timeZoneOptions(viewer = viewerTimeZone()): Array<{ value: strin
  */
 export function generateSlots(
   zone: string,
-  options?: { days?: number; hours?: number[]; startInDays?: number }
+  options?: { days?: number; hours?: number[]; startInDays?: number; now?: Date }
 ): Array<{ date: string; time: string; iso: string }> {
   const days = options?.days ?? 5;
   const hours = options?.hours ?? [9, 11, 14, 16];
-  const startInDays = options?.startInDays ?? 1;
+  const startInDays = options?.startInDays ?? 0;
   const tz = isValidTimeZone(zone) ? zone : 'UTC';
 
   const slots: Array<{ date: string; time: string; iso: string }> = [];
-  const today = utcToWallClock(new Date().toISOString(), tz);
+  const current = options?.now && !Number.isNaN(options.now.getTime()) ? options.now : new Date();
+  const today = utcToWallClock(current.toISOString(), tz);
   if (!today) return slots;
+  const now = current.getTime();
 
   let offered = 0;
   for (let dayOffset = startInDays; dayOffset < startInDays + 21 && offered < days; dayOffset++) {
@@ -325,9 +327,184 @@ export function generateSlots(
     for (const hour of hours) {
       const time = `${String(hour).padStart(2, '0')}:00`;
       const iso = wallClockToUtc(date, time, tz);
-      if (iso) slots.push({ date, time, iso });
+      if (iso && new Date(iso).getTime() > now) slots.push({ date, time, iso });
     }
     offered++;
   }
   return slots;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Every zone, not a curated seventy
+//
+// TIMEZONE_OPTIONS above is a hand-picked list of the places Kongila works
+// with most. It is the right thing to show first and the wrong thing to be
+// limited to: a client in Reykjavik, Tbilisi or Port Moresby finds nothing
+// and picks something approximately right, and the scheduler then converts
+// against a zone nobody is in.
+//
+// `Intl.supportedValuesOf('timeZone')` is the full IANA list the runtime
+// itself holds, around 420 zones, and it is the same list Postgres and
+// `Intl.DateTimeFormat` accept. Where the runtime is too old to have it, the
+// curated list is the fallback: fewer zones is survivable, a crash is not.
+// ═══════════════════════════════════════════════════════════════════════════
+
+let everyZone: string[] | null = null;
+
+/** Every IANA zone this runtime knows, sorted, computed once. */
+export function allTimeZoneNames(): string[] {
+  if (everyZone) return everyZone;
+
+  const supported = (Intl as any)?.supportedValuesOf;
+  if (typeof supported === 'function') {
+    try {
+      const zones = supported.call(Intl, 'timeZone');
+      if (Array.isArray(zones) && zones.length > 0) {
+        everyZone = [...new Set<string>([...zones, 'UTC'])].sort();
+        return everyZone;
+      }
+    } catch {
+      // Falls through to the curated list.
+    }
+  }
+
+  everyZone = [...new Set(TIMEZONE_OPTIONS.map(option => option.value))].sort();
+  return everyZone;
+}
+
+/**
+ * The current UTC offset of a zone, as '+01:00'.
+ *
+ * Read from the runtime rather than stored, because half the world's zones
+ * change twice a year and a table of offsets is wrong by March. Returns an
+ * empty string for a zone the runtime cannot format, which is how an invalid
+ * stored value reaches us.
+ */
+export function zoneOffsetLabel(zone: string, at: Date = new Date()): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: zone,
+      timeZoneName: 'longOffset'
+    }).formatToParts(at);
+    const found = parts.find(part => part.type === 'timeZoneName')?.value || '';
+    // 'GMT+1' and 'GMT' both appear depending on the runtime. Normalise to
+    // the shape people recognise on a dropdown.
+    if (found === 'GMT') return '+00:00';
+    const match = found.match(/GMT([+-])(\d{1,2})(?::(\d{2}))?/);
+    if (!match) return '';
+    const [, sign, hours, minutes = '00'] = match;
+    return `${sign}${hours.padStart(2, '0')}:${minutes}`;
+  } catch {
+    return '';
+  }
+}
+
+/** 'Africa/Lagos' → 'Lagos'. The region stays in the search text. */
+export function zoneCityLabel(zone: string): string {
+  const tail = String(zone).split('/').pop() || zone;
+  return tail.replace(/_/g, ' ');
+}
+
+export interface TimeZoneChoice {
+  value: string;
+  /** What the person reads: 'Lagos — Africa (UTC+01:00)'. */
+  label: string;
+  /** Lowercased haystack for matching: city, region, offset, abbreviation. */
+  search: string;
+  /** The curated zones Kongila works with most, shown first. */
+  common: boolean;
+}
+
+let choiceCache: { at: number; choices: TimeZoneChoice[] } | null = null;
+const CHOICE_TTL_MS = 60 * 60 * 1000;
+
+/**
+ * Every zone, labelled and ready to search.
+ *
+ * Cached for an hour because the offsets only move at a DST boundary and
+ * building four hundred `Intl.DateTimeFormat` instances on every keystroke
+ * is what makes a dropdown feel broken.
+ */
+export function allTimeZoneChoices(now: Date = new Date()): TimeZoneChoice[] {
+  if (choiceCache && now.getTime() - choiceCache.at < CHOICE_TTL_MS) return choiceCache.choices;
+
+  const curated = new Map(TIMEZONE_OPTIONS.map(option => [option.value, option.label]));
+
+  const choices = allTimeZoneNames().map(zone => {
+    const offset = zoneOffsetLabel(zone, now);
+    const city = zoneCityLabel(zone);
+    const region = zone.includes('/') ? zone.split('/')[0].replace(/_/g, ' ') : '';
+    const curatedLabel = curated.get(zone);
+
+    // The curated label carries the abbreviation people actually say — WAT,
+    // PT, CET — so it is kept and the offset added, rather than replaced
+    // with a bare city name.
+    const label = curatedLabel
+      ? `${curatedLabel}${offset ? ` · UTC${offset}` : ''}`
+      : `${city}${region ? ` — ${region}` : ''}${offset ? ` · UTC${offset}` : ''}`;
+
+    return {
+      value: zone,
+      label,
+      search: `${zone} ${city} ${region} ${curatedLabel || ''} ${offset} utc${offset}`.toLowerCase(),
+      common: curated.has(zone)
+    };
+  });
+
+  choiceCache = { at: now.getTime(), choices };
+  return choices;
+}
+
+/**
+ * Zones matching what somebody typed.
+ *
+ * An empty query returns the curated zones first and then the rest, so the
+ * list opens on the places Kongila actually works with rather than on
+ * Africa/Abidjan because it sorts first alphabetically.
+ *
+ * `limit` caps what the caller renders. Four hundred DOM nodes per keystroke
+ * is the difference between a dropdown that feels instant and one people
+ * avoid.
+ */
+export function searchTimeZones(
+  query: string,
+  options: { limit?: number; now?: Date } = {}
+): TimeZoneChoice[] {
+  const limit = options.limit ?? 60;
+  const all = allTimeZoneChoices(options.now);
+  const term = String(query || '').trim().toLowerCase();
+
+  if (!term) {
+    const common = all.filter(choice => choice.common);
+    const rest = all.filter(choice => !choice.common);
+    return [...common, ...rest].slice(0, limit);
+  }
+
+  const scored: Array<{ choice: TimeZoneChoice; rank: number }> = [];
+  for (const choice of all) {
+    const city = zoneCityLabel(choice.value).toLowerCase();
+    let rank: number;
+
+    // A city that starts with what was typed beats one that merely contains
+    // it, so "lag" finds Lagos before Bislama-speaking Pago Pago.
+    if (city.startsWith(term)) rank = 0;
+    else if (choice.search.includes(` ${term}`)) rank = 1;
+    else if (choice.search.includes(term)) rank = 2;
+    else continue;
+
+    if (choice.common) rank -= 0.5;
+    scored.push({ choice, rank });
+  }
+
+  scored.sort((a, b) => a.rank - b.rank || a.choice.label.localeCompare(b.choice.label));
+  return scored.slice(0, limit).map(entry => entry.choice);
+}
+
+/** The label for one zone, for showing a stored value back. */
+export function timeZoneLabel(zone: string): string {
+  const found = allTimeZoneChoices().find(choice => choice.value === zone);
+  if (found) return found.label;
+  // A stored value this runtime does not know. Show it rather than blanking
+  // the field, which is how a saved preference silently disappears.
+  return zone;
 }
