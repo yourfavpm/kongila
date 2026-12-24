@@ -598,3 +598,143 @@ export function trendSeries(
 
   return buckets;
 }
+
+// ─── The headline band ───────────────────────────────────────────────────────
+
+/**
+ * The four figures that answer "what is the state of Kongila".
+ *
+ * `kpiGroups` returns five groups of comparable tiles, which is the right
+ * shape for browsing and the wrong one for opening a dashboard: twenty-odd
+ * equal rectangles say everything is equally important, so the eye lands
+ * nowhere and the screen reads as a wall.
+ *
+ * These four are picked because each is one side of the business and the
+ * number moves on its own:
+ *
+ *   supply   — talent registered
+ *   demand   — hiring requests still open
+ *   motion   — interviews agreed and still to come
+ *   outcome  — contracts live
+ *
+ * They are drawn from the same groups, never computed separately, so the
+ * headline can never disagree with the section under it. A key that no
+ * longer exists is dropped rather than rendered as a zero — and
+ * dashboard.test.ts asserts every key here is one kpiGroups produces, so
+ * the band cannot quietly empty itself when a key is renamed.
+ */
+export const HEADLINE_KEYS = ['talent-total', 'requests-open', 'interviews-upcoming', 'contracts-live'];
+
+export function headlineKpis(groups: KpiGroup[]): Kpi[] {
+  const byKey = new Map<string, Kpi>();
+  for (const group of groups || []) {
+    for (const kpi of group.kpis || []) byKey.set(kpi.key, kpi);
+  }
+  return HEADLINE_KEYS.map(key => byKey.get(key)).filter(Boolean) as Kpi[];
+}
+
+/** The same groups with the headline figures taken out, so nothing shows twice. */
+export function secondaryGroups(groups: KpiGroup[]): KpiGroup[] {
+  const headline = new Set(HEADLINE_KEYS);
+  return (groups || [])
+    .map(group => ({ ...group, kpis: (group.kpis || []).filter(kpi => !headline.has(kpi.key)) }))
+    .filter(group => group.kpis.length > 0);
+}
+
+// ─── The activity feed ───────────────────────────────────────────────────────
+
+/**
+ * What kind of thing an audit entry is about.
+ *
+ * Read from `entityType`, which recordAudit fills, and falling back to the
+ * words of the action for entries written before it did. The fallback is
+ * deliberately narrow: a guess that is wrong is worse than "Other", because
+ * a filter that quietly drops entries is a filter that hides them.
+ */
+export function activityKind(entry: any): string {
+  const entityType = String(entry?.entityType || entry?.entity_type || '').trim().toLowerCase();
+  if (entityType) {
+    if (entityType.includes('talent') || entityType.includes('assessment')) return 'talent';
+    if (entityType.includes('organization') || entityType.includes('client')) return 'client';
+    if (entityType.includes('request') || entityType.includes('match')) return 'hiring';
+    if (entityType.includes('interview')) return 'interview';
+    if (entityType.includes('offer')) return 'offer';
+    if (entityType.includes('contract') || entityType.includes('document')) return 'contract';
+    if (entityType.includes('invoice') || entityType.includes('payout')) return 'finance';
+    if (entityType.includes('user') || entityType.includes('role')) return 'admin';
+    return 'other';
+  }
+  /*
+   * Order matters, and one word decides it.
+   *
+   * "Candidate" belongs to both sides: "Submit Candidates" is a hiring act
+   * against a request, "Send Interview To Candidate" is an interview one,
+   * and neither is a change to a talent record. So the specific phrases are
+   * tested before the general ones, and the talent rule does not claim the
+   * bare word at all.
+   */
+  const action = String(entry?.action || '').toLowerCase();
+  if (/interview/.test(action)) return 'interview';
+  if (/request|match|shortlist|submit candidates|sourcing/.test(action)) return 'hiring';
+  if (/talent|vetting|assessment|stage decision|work simulation/.test(action)) return 'talent';
+  if (/client|organisation|organization|company/.test(action)) return 'client';
+  if (/offer/.test(action)) return 'offer';
+  if (/contract|signature|compliance/.test(action)) return 'contract';
+  if (/invoice|payout|payroll|fee/.test(action)) return 'finance';
+  if (/user|role|permission|invite|operator|account/.test(action)) return 'admin';
+  return 'other';
+}
+
+export const ACTIVITY_KINDS: Array<{ key: string; label: string }> = [
+  { key: 'talent', label: 'Talent' },
+  { key: 'client', label: 'Clients' },
+  { key: 'hiring', label: 'Hiring' },
+  { key: 'interview', label: 'Interviews' },
+  { key: 'offer', label: 'Offers' },
+  { key: 'contract', label: 'Contracts' },
+  { key: 'finance', label: 'Finance' },
+  { key: 'admin', label: 'Administration' },
+  { key: 'other', label: 'Other' }
+];
+
+/**
+ * The feed, filtered and newest first.
+ *
+ * The period filter drops entries with no usable timestamp rather than
+ * keeping them: an entry that cannot be placed in time does not belong in
+ * a view defined by time. With no period set, they are kept and sort last.
+ */
+export function filterActivity(
+  entries: any[],
+  options: { kind?: string; period?: Period } = {},
+  now: Date = new Date()
+): any[] {
+  const from = options.period ? periodStart(options.period, now) : null;
+  const wanted = String(options.kind || '').trim();
+
+  return (entries || [])
+    .filter(entry => {
+      if (wanted && activityKind(entry) !== wanted) return false;
+      if (!from) return true;
+      const at = Date.parse(String(entry?.timestamp ?? ''));
+      return Number.isFinite(at) && at >= from.getTime();
+    })
+    .sort((a, b) => {
+      const at = Date.parse(String(a?.timestamp ?? ''));
+      const bt = Date.parse(String(b?.timestamp ?? ''));
+      if (!Number.isFinite(at) && !Number.isFinite(bt)) return 0;
+      if (!Number.isFinite(at)) return 1;
+      if (!Number.isFinite(bt)) return -1;
+      return bt - at;
+    });
+}
+
+/** How many entries of each kind are in the set, for the filter chips. */
+export function activityCounts(entries: any[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const entry of entries || []) {
+    const kind = activityKind(entry);
+    counts[kind] = (counts[kind] || 0) + 1;
+  }
+  return counts;
+}

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 
-import { navLabel, navGroupFor, searchNav } from '@kongila/workflows';
+import { navGroupFor, searchNav } from '@kongila/workflows';
 
 /**
  * The bar across the top of every admin screen.
@@ -56,7 +56,6 @@ export default function AdminTopBar({
 
   const matches = useMemo(() => searchNav(query, permissions), [query, permissions]);
   const group = navGroupFor(activeTab);
-  const title = navLabel(activeTab) || 'Admin';
 
   useEffect(() => { setActive(0); }, [query]);
 
@@ -92,18 +91,21 @@ export default function AdminTopBar({
 
   return (
     <header style={bar}>
-      {/* Where you are. */}
-      <div style={{ minWidth: 0, flex: '1 1 220px' }}>
-        <nav aria-label="Breadcrumb" style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 2 }}>
-          Kongila Admin{group ? ` · ${group.label}` : ''}
-        </nav>
-        <h1 style={{
-          margin: 0, fontSize: 18, fontWeight: 800, color: 'var(--text-primary)',
-          lineHeight: 1.2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'
-        }}>
-          {title}
-        </h1>
-      </div>
+      {/*
+        Where you are, once.
+        
+        This carried the page title in an 18px heading, and every page then
+        printed the same words again as its own h1 — "Talent Pipeline" above
+        "Talent Pipeline". The page owns its title; the frame says which part
+        of the portal you are standing in and nothing more.
+      */}
+      <nav aria-label="Breadcrumb" style={{
+        minWidth: 0, flex: '0 1 auto', fontSize: 11.5, fontWeight: 600,
+        color: 'var(--text-secondary)', whiteSpace: 'nowrap',
+        overflow: 'hidden', textOverflow: 'ellipsis'
+      }}>
+        Kongila Admin{group ? ` · ${group.label}` : ''}
+      </nav>
 
       {/* A way to get somewhere else. */}
       <div ref={searchRef} style={{ position: 'relative', flex: '1 1 260px', maxWidth: 360 }}>
@@ -285,9 +287,17 @@ function Initials({ name }: { name: string }) {
   );
 }
 
+/*
+ * Part of the frame, not a card on the page.
+ *
+ * It used to sit inside the content padding with the page background
+ * showing around it, which is what made a utility strip read as a large
+ * white card above every screen. Flush to the edges, one hairline under
+ * it, and shorter now that it is not carrying a heading.
+ */
 const bar: React.CSSProperties = {
-  display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap',
-  padding: '12px 24px', borderBottom: '1px solid var(--border-glass)',
+  display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap',
+  padding: '9px 28px', borderBottom: '1px solid var(--border-glass)',
   background: 'var(--bg-secondary)', position: 'sticky', top: 0, zIndex: 30
 };
 

@@ -467,14 +467,35 @@ function ContractWorkspacePage({
           <DocumentLinks documents={documents} />
           {/* Activation is a decision, not a consequence. Both copies
               approved makes it possible; an operator makes it happen, and
-              an invoice is not a precondition. */}
-          {contract.state !== 'active'
+              an invoice is not a precondition.
+
+              Hidden once an engagement exists. A contract activated ahead
+              of its start date keeps the status `fully_signed` on purpose,
+              so the state stays `invoiced` and this button went on showing
+              as though nothing had happened. Pressing it again did nothing
+              — the activation function sees the assignment and returns
+              early — while the screen still reported success. */}
+          {!contract.engagement
+            && contract.state !== 'active'
             && contract.state !== 'ended'
             && contract.state !== 'terminated'
             && (contract.state === 'ready_for_invoice' || contract.state === 'invoiced') && (
             <button type="button" className="btn-primary" onClick={() => setActivating(true)}>
               Activate contract
             </button>
+          )}
+
+          {contract.engagement?.scheduled && (
+            <span style={{
+              display: 'inline-flex', alignItems: 'center', gap: 6,
+              padding: '7px 12px', borderRadius: 8, fontSize: 13, fontWeight: 650,
+              color: '#1455C0', background: 'rgba(20,85,192,0.08)',
+              border: '1px solid rgba(20,85,192,0.2)'
+            }}>
+              {contract.engagement.startDate
+                ? `Starts ${when(contract.engagement.startDate)}`
+                : 'Scheduled, start date not confirmed'}
+            </span>
           )}
         </div>
       </div>
@@ -546,9 +567,25 @@ function ContractWorkspacePage({
           onClose={() => setActivating(false)}
           onActivated={(result: any) => {
             setActivating(false);
+            // Say what the server actually did.
+            //
+            // This read "Engagement activated" whatever came back. Two cases
+            // it was wrong about: a start date in the future, where the
+            // assignment is created as `pending_start` and the contract stays
+            // `fully_signed` until the morning work begins; and a contract
+            // that already had an engagement, where the server changes
+            // nothing and returns already_active. Both looked like success
+            // and left the operator with an Activate button still on screen
+            // and no idea why.
+            const started = String(result?.status || '');
             setActivationNote(
               result?.warnings?.length
                 ? result.warnings.join(' ')
+                : result?.already_active
+                ? 'This contract already has an engagement, so nothing changed.'
+                : started === 'pending_start'
+                ? 'Engagement scheduled. It starts on the confirmed start date, and the contract '
+                  + 'moves to active that morning. Until then it stays fully signed.'
                 : 'Engagement activated. Billing and payroll now follow its service line and status.'
             );
             // Read it back rather than patching it here: the server decides

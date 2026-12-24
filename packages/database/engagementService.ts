@@ -1,6 +1,6 @@
 import { getSupabaseClient } from './index';
 import type { RequestActor as Actor } from './scope';
-import { recordAudit } from './audit';
+import { recordAudit, SYSTEM_ACTOR } from './audit';
 import { adminPortalUrl, clientPortalUrl, notifyAdmins, notifyUsers } from './notify';
 import { serviceLineOf } from '@kongila/workflows';
 import { complianceGate } from './signatureService';
@@ -331,6 +331,67 @@ export async function activateEngagement(actor: Actor, input: EngagementActivati
     return { ok: true as const, status: 200, data: result, warnings: notice.warnings };
   }
   return { ok: true as const, status: 200, data: result, warnings: [] };
+}
+
+/**
+ * Starting the engagements whose start date has arrived.
+ *
+ * Activating a contract with a start date in the future is deliberate: the
+ * assignment is created as `pending_start` and the contract deliberately
+ * stays `fully_signed`, because the work has not begun. Something has to
+ * move both on the morning it does.
+ *
+ * `advance_engagement_lifecycle` has done exactly that since 19 November —
+ * promote the due assignments, their contracts, their groups — and nothing
+ * in the codebase has ever called it. So a contract activated ahead of its
+ * start date never became active: the assignment showed under active work,
+ * because the engagement views count `pending_start` as live, while the
+ * contract module, the client portal and the Activate button all went on
+ * reading a contract that was still `fully_signed`.
+ *
+ * `activateDueContracts` is not this. It notifies operations that a signed
+ * contract is due to start and has no engagement yet; it deliberately
+ * activates nothing, because flipping the status without creating the
+ * assignment is the bug it was written to stop. This is the other half:
+ * the assignment already exists, and the clock has reached it.
+ *
+ * Run from the nightly pass. Idempotent — the function only touches rows
+ * that are still waiting, so a second run in the same day does nothing.
+ */
+export async function advanceEngagementLifecycle(today?: string): Promise<{
+  ok: true;
+  started: number;
+  converted: number;
+  warnings: string[];
+}> {
+  const supabase = getSupabaseClient();
+  const day = String(today || new Date().toISOString().slice(0, 10));
+  const warnings: string[] = [];
+
+  const { data, error } = await supabase.rpc('advance_engagement_lifecycle', { p_today: day });
+  if (error) {
+    warnings.push(`Engagements due to start were not advanced: ${error.message}`);
+    return { ok: true, started: 0, converted: 0, warnings };
+  }
+
+  // The function returns { started, converted }: engagements that began
+  // today, and placements whose guarantee ran out with the fee paid.
+  const started = Number((data as any)?.started ?? 0) || 0;
+  const converted = Number((data as any)?.converted ?? 0) || 0;
+
+  // Only when something actually moved. A nightly job that writes an entry
+  // every night for doing nothing buries the nights it did something.
+  if (started > 0) {
+    await recordAudit(SYSTEM_ACTOR, {
+      action: 'Start Due Engagements',
+      details: `${started} engagement${started === 1 ? '' : 's'} reached their start date `
+        + `on ${day}; their contracts are now active.`,
+      entityType: 'contract',
+      entityId: null
+    });
+  }
+
+  return { ok: true, started, converted, warnings };
 }
 
 export async function updateEngagementSupervisor(

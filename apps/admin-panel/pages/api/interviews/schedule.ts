@@ -4,7 +4,9 @@ import {
   getRequestUser,
   scheduleInterview,
   moveVettingInterview,
-  completeInterview
+  completeInterview,
+  recordInterviewEvaluation,
+  ensureInterviewMeetingLink
 } from '@kongila/database';
 
 /**
@@ -67,11 +69,29 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const done = await completeInterview(actor, {
       interviewId: body.interviewId,
       held: body.held !== false,
+      finalize: body.finalize === true,
       outcome: body.outcome,
+      attendanceStatus: body.attendanceStatus,
       note: body.note
     });
     if (!done.ok) return res.status(done.status).json({ error: done.error });
     return res.status(200).json({ interview: done.data, warnings: done.warnings });
+  }
+
+  if (body.action === 'evaluate') {
+    const result = await recordInterviewEvaluation(actor, {
+      interviewId: body.interviewId,
+      recommendation: body.recommendation,
+      notes: body.notes
+    });
+    if (!result.ok) return res.status(result.status).json({ error: result.error });
+    return res.status(result.status).json({ interview: result.data });
+  }
+
+  if (body.action === 'generate_link') {
+    const result = await ensureInterviewMeetingLink(actor, body.interviewId);
+    if (!result.ok) return res.status(result.status).json({ error: result.error });
+    return res.status(result.status).json({ interview: result.data });
   }
 
   const result = await scheduleInterview(actor, {

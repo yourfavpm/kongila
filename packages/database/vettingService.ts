@@ -29,6 +29,7 @@ import { notifyUsers, talentPortalUrl } from './notify';
 import { calculateCompositeVettingGrade, vettingScoreState, validatePostedPipeline } from '@kongila/matching-engine';
 import { canTransitionTalent, TALENT_STATUSES } from '@kongila/workflows';
 import { getVettingStageAdvancement } from './vettingAdvancement';
+import { getSetting } from './settingsService';
 export { getVettingStageAdvancement } from './vettingAdvancement';
 
 export interface VettingResult<T = any> {
@@ -155,8 +156,9 @@ export async function recordVettingScores(
   //
   // A grade and a move to Vetted now require every measured stage to have a
   // score. A partial set is recorded and leaves the candidate in Review.
-  const state = vettingScoreState(scores as any);
-  const { score } = calculateCompositeVettingGrade(scores as any);
+  const thresholds = await getSetting<{ 'A+': number; A: number; B: number }>('vetting_grade_thresholds');
+  const state = vettingScoreState(scores as any, thresholds);
+  const { score } = calculateCompositeVettingGrade(scores as any, thresholds);
   const grade = state.grade;
   const nextStatus = state.isFullyScored && grade !== 'Reject' ? 'Vetted' : 'Review';
 

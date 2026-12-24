@@ -18,6 +18,7 @@
  */
 
 import { getSupabaseClient } from './index';
+import { recordAudit } from './audit';
 import type { RequestActor as Actor } from './scope';
 import { notifyUsers, notifyAdmins } from './notify';
 import { clientMatchTransition, allCandidatesRejected, matchingProgressStatus } from '@kongila/workflows';
@@ -172,6 +173,13 @@ export async function updateMatchStatus(
   const { data: freshRequest, error: freshRequestError } = await supabase
     .from('talent_requests').select('*').eq('id', request.id).maybeSingle();
   if (freshRequestError) warnings.push(`The candidate decision was saved, but the latest role stage could not be loaded: ${freshRequestError.message}`);
+
+  await recordAudit(actor, {
+    action: 'Update Match Status',
+    details: `Moved match ${input.matchId} to ${input.status}.`
+      + (input.rejectionReason ? ` Reason: ${input.rejectionReason}` : ''),
+    entityType: 'match', entityId: String(input.matchId)
+  });
 
   return {
     ok: true,

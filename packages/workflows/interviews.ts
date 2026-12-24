@@ -51,7 +51,7 @@ export interface InterviewRef {
 }
 
 /** Statuses that mean the interview is off and should not block a slot. */
-const DEAD_STATUSES = ['cancelled', 'canceled', 'declined', 'admin_declined', 'talent_declined', 'expired'];
+const DEAD_STATUSES = ['cancelled', 'canceled', 'declined', 'admin_declined', 'talent_declined', 'expired', 'held', 'completed', 'no_show'];
 
 export function isLiveInterview(interview: any): boolean {
   return !DEAD_STATUSES.includes(String(interview?.status || '').toLowerCase());
@@ -223,7 +223,7 @@ const DB_INTERVIEW_STATUSES = new Set([
   'talent_countered', 'talent_declined', 'confirmed', 'expired',
   'admin_declined', 'cancelled', 'Completed', 'Scheduled', 'Rescheduled',
   'Cancelled', 'Proposed', 'Reschedule Requested', 'scheduled',
-  'pending_confirmation'
+  'pending_confirmation', 'Held', 'held', 'No-show', 'no_show'
 ]);
 
 export function mapInterviewStatusToDb(status?: string | null): string {
@@ -264,6 +264,7 @@ const UPCOMING_INTERVIEW_STATUSES = new Set([
 ]);
 
 const PAST_INTERVIEW_STATUSES = new Set([
+  'held', 'no_show',
   'completed',
   'cancelled',
   'canceled',
@@ -316,6 +317,8 @@ export type InterviewStage =
   | 'talent_declined'
   | 'admin_declined'
   | 'cancelled'
+  | 'held'
+  | 'no_show'
   | 'completed'
   | 'expired';
 
@@ -368,7 +371,9 @@ export type InterviewEvent =
   | 'admin_approves_reschedule'
   | 'admin_rejects_reschedule'
   | 'cancel'
-  | 'complete';
+  | 'complete'
+  | 'record_no_show'
+  | 'finalize_evaluation';
 
 /**
  * Statuses written before the flow above existed, and what they meant.
@@ -390,12 +395,14 @@ const LEGACY_STAGES: Record<string, InterviewStage> = {
   canceled: 'cancelled',
   declined: 'talent_declined',
   failed: 'completed',
-  passed: 'completed'
+  passed: 'completed',
+  'no show': 'no_show',
+  noshow: 'no_show'
 };
 
 const KNOWN_STAGES = new Set<InterviewStage>([
   'client_requested', 'admin_reviewing', 'sent_to_talent', 'talent_countered',
-  'confirmed', 'talent_declined', 'admin_declined', 'cancelled', 'completed', 'expired'
+  'confirmed', 'talent_declined', 'admin_declined', 'cancelled', 'held', 'no_show', 'completed', 'expired'
 ]);
 
 /** The stage a stored status means, whichever vocabulary wrote it. */
@@ -446,7 +453,9 @@ const TRANSITIONS: Record<InterviewEvent, { from: InterviewStage[]; to: Intervie
     from: ['client_requested', 'admin_reviewing', 'sent_to_talent', 'talent_countered', 'confirmed'],
     to: 'cancelled'
   },
-  complete: { from: ['confirmed'], to: 'completed' }
+  complete: { from: ['confirmed'], to: 'held' },
+  record_no_show: { from: ['confirmed'], to: 'no_show' },
+  finalize_evaluation: { from: ['held'], to: 'completed' }
 };
 
 /** The stage this event moves an interview to, or null when it is not legal. */
@@ -504,6 +513,18 @@ const STAGE_DESCRIPTIONS: Record<InterviewStage, InterviewStageDescription> = {
     waitingOn: 'client',
     detail: 'The candidate has proposed a different time. Accept it, or tell us and we will find another.',
     tone: 'active'
+  },
+  held: {
+    label: 'Held · awaiting evaluation',
+    waitingOn: 'admin',
+    detail: 'Attendance was confirmed. The evaluation is still outstanding.',
+    tone: 'active'
+  },
+  no_show: {
+    label: 'No-show',
+    waitingOn: null,
+    detail: 'An administrator recorded that the interview did not take place as planned.',
+    tone: 'dead'
   },
   confirmed: {
     label: 'Scheduled',

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '../lib/apiFetch';
 import { fetchFileUrl } from '../lib/authedFile';
 import { invoiceTotals, invoiceProblem, describeRecurrence, dueDateFor } from '@kongila/workflows';
+import { confirmInApp } from '@kongila/ui';
 
 /**
  * Writing an invoice.
@@ -210,10 +211,12 @@ export default function InvoiceBuilder({
     const id = await save();
     if (!id) return;
 
-    const confirmed = window.confirm(
+    const confirmed = await confirmInApp(
       `Send this invoice to ${context?.billTo?.companyName || 'the client'}?\n\n`
       + `${asMoney(totals.total)}, due ${effectiveDue}.`
-      + (repeats ? `\n\n${repeats}. The next one goes out on its own.` : ''));
+      + (repeats ? `\n\n${repeats}. The next one goes out on its own.` : ''),
+      'Send invoice'
+    );
     if (!confirmed) return;
 
     setBusy('send');

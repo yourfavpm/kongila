@@ -869,6 +869,29 @@ export function deleteInterview(_id: string): void {}
  * Ordered by the primary key so pages do not overlap or skip while rows are
  * being written. Returns the same { data, error } shape as a single select.
  */
+/**
+ * Newest first, for the logs.
+ *
+ * selectAll pages every table with `.order('id')` — that is what makes
+ * paging stable, and it is why anything with a uuid id comes back in an
+ * order unrelated to time. The logs are the two tables where that is
+ * visible to a person, so they are sorted here after the fetch.
+ *
+ * A row with no usable timestamp sorts last. An unknown time is not
+ * evidence of being recent, and putting it at the top of a log would make
+ * it the first thing read.
+ */
+function newestFirst<T extends { timestamp?: unknown }>(rows: T[]): T[] {
+  return [...rows].sort((a, b) => {
+    const at = Date.parse(String(a?.timestamp ?? ''));
+    const bt = Date.parse(String(b?.timestamp ?? ''));
+    if (!Number.isFinite(at) && !Number.isFinite(bt)) return 0;
+    if (!Number.isFinite(at)) return 1;
+    if (!Number.isFinite(bt)) return -1;
+    return bt - at;
+  });
+}
+
 async function selectAll(
   supabase: any,
   table: string,
@@ -1558,14 +1581,16 @@ export async function readDbAsync(): Promise<Schema> {
       read: n.read, createdAt: n.created_at, category: n.category, sourceRecordId: n.source_record_id
     }));
 
-    const auditLogs: AuditLog[] = (rAudit.data || []).map((al: any) => ({
+    // The audit trail, newest first. See newestFirst above for why the
+    // order coming out of the database is not the order to read it in.
+    const auditLogs: AuditLog[] = newestFirst((rAudit.data || []).map((al: any) => ({
       id: al.id, actor: al.actor, action: al.action, details: al.details, timestamp: al.timestamp
-    }));
+    })));
 
-    const agentLogs: AgentLog[] = (rAgent.data || []).map((ag: any) => ({
+    const agentLogs: AgentLog[] = newestFirst((rAgent.data || []).map((ag: any) => ({
       id: ag.id, agentName: ag.agent_name, message: ag.message,
       timestamp: ag.timestamp, type: ag.type
-    }));
+    })));
 
     const supportTickets: SupportTicket[] = (rTickets.data || []).map((st: any) => ({
       id: st.id, talentId: st.talent_id, clientId: st.client_id, linkedContractId: st.linked_contract_id,
@@ -2029,14 +2054,26 @@ export async function writeDbAsync(db: Schema): Promise<void> {
       if (error) console.error('[DB] support_messages upsert error:', error.message);
     }
 
-    if (db.auditLogs && db.auditLogs.length > 0) {
-      const rows = db.auditLogs.map((al: any) => ({
-        id: al.id, actor: al.actor, action: al.action,
-        details: al.details, timestamp: al.timestamp
-      }));
-      const { error } = await supabase.from('audit_logs').upsert(rows);
-      if (error) console.error('[DB] audit_logs upsert error:', error.message);
-    }
+    /*
+     * audit_logs is deliberately not written here.
+     *
+     * This branch upserted the trail by id from whatever snapshot it was
+     * handed, carrying only actor, action, details and timestamp — so a
+     * round trip through readDbAsync and writeDbAsync rewrote existing
+     * entries, and an id that already existed overwrote the entry under it.
+     * A log that a write path can rewrite is not evidence of anything,
+     * which is the whole point of the table.
+     *
+     * recordAudit in ./audit.ts is the only writer. It takes the actor from
+     * the verified token and fills actor_user_id and actor_role, which is
+     * what lets a super admin say who did something rather than which
+     * mailbox was on the entry.
+     *
+     * It would also have broken outright: 2026-12-19-audit-log-redaction
+     * adds append-only triggers that refuse every UPDATE, so the first
+     * conflicting row in this upsert would throw and take the caller with
+     * it. api/interviews.ts calls writeDbAsync three times.
+     */
 
     if (db.notifications && db.notifications.length > 0) {
       const rows = db.notifications.map((n: any) => ({
@@ -2282,6 +2319,13 @@ export * from './profileService';
 // -- Skill assessments --------------------------------
 // Submission and marking. The browser used to post its own score.
 export * from './assessmentService';
+
+// Authoring: the library, the builder and the question bank. This lived
+// inside apps/admin-panel/pages/api/assessments.ts, which spread the request
+// body into the row — status included, so the browser could publish without
+// passing any of the publish rules — and recorded no audit entry on any of
+// it.
+export * from './assessmentAdminService';
 
 // Work simulation, stage 6. There was no table, no service and no route:
 // the admin portal built the task in the browser and attached it to a

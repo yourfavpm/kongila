@@ -27,8 +27,9 @@
  */
 
 import { getSupabaseClient } from './index';
+import { getSetting } from './settingsService';
 import type { RequestActor as Actor } from './scope';
-import { recordAudit } from './audit';
+import { recordAudit, SYSTEM_ACTOR } from './audit';
 import { companyClientIds } from './clientAccess';
 import {
   notifyUsers,
@@ -348,6 +349,12 @@ export async function saveOfferDraft(
       .maybeSingle();
 
     if (error) return fail(500, `That draft was not saved: ${error.message}`);
+    await recordAudit(actor, {
+      action: 'Update Offer Draft',
+      details: `Updated draft offer ${input.offerId}.`,
+      entityType: 'offer', entityId: String(input.offerId)
+    });
+
     return { ok: true, status: 200, data: { offer: saved } };
   }
 
@@ -357,6 +364,10 @@ export async function saveOfferDraft(
   if (!input.requestId || !input.matchId || !input.talentId) {
     return fail(400, 'A new offer needs the role, the match and the candidate.');
   }
+
+  // Existing or explicitly selected offer currency wins. This default only
+  // affects newly created drafts and never reprices a saved offer.
+  if (!patch.currency) patch.currency = await getSetting<string>('default_currency', 'USD');
 
   const { data: created, error } = await supabase
     .from('offers')
@@ -387,6 +398,12 @@ export async function saveOfferDraft(
     event: 'draft.created',
     toStatus: 'draft',
     visibility: 'client'
+  });
+
+  await recordAudit(actor, {
+    action: 'Create Offer Draft',
+    details: `Created a draft offer${created?.id ? ` (${created.id})` : ''}.`,
+    entityType: 'offer', entityId: created?.id ? String(created.id) : undefined
   });
 
   return { ok: true, status: 201, data: { offer: created } };
@@ -934,6 +951,12 @@ export async function attachOfferFile(
     visibility: 'client'
   });
 
+  await recordAudit(actor, {
+    action: 'Attach Offer File',
+    details: `Attached "${input.fileName}" to offer ${input.offerId}.`,
+    entityType: 'offer', entityId: String(input.offerId)
+  });
+
   return { ok: true, status: 201, data: { attachment } };
 }
 
@@ -979,6 +1002,12 @@ export async function removeOfferAttachment(
     event: 'attachment.removed',
     note: row.file_name,
     visibility: 'client'
+  });
+
+  await recordAudit(actor, {
+    action: 'Remove Offer Attachment',
+    details: `Removed attachment ${input.attachmentId} from offer ${input.offerId}.`,
+    entityType: 'offer', entityId: String(input.offerId)
   });
 
   return { ok: true, status: 200, data: { removed: true } };
@@ -1060,6 +1089,13 @@ export async function expireLapsedOffers(
       warnings.push(...(told.warnings || []));
     }
   }
+
+  // A nightly pass with no signed-in actor behind it.
+  await recordAudit(SYSTEM_ACTOR, {
+    action: 'Expire Lapsed Offers',
+    details: `Expired ${closed.length} offer(s) whose response deadline had passed.`,
+    entityType: 'offer'
+  });
 
   return { ok: true, status: 200, data: { expired: closed.length, offers: closed }, warnings };
 }

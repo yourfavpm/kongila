@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 
 import {
   ADMIN_ROLES,
+  DEFAULT_ROLE_PERMISSIONS,
+  PERMISSION_KEYS,
   resolveRole,
   isAdminRole,
   canAccessTab,
@@ -142,4 +144,27 @@ test('assignability is about the job, not about being an admin', () => {
 test('normalizeRole only reshapes, it does not resolve', () => {
   assert.equal(normalizeRole(' Account-Manager '), 'account_manager');
   assert.equal(normalizeRole('Super Admin'), 'super_admin');
+});
+
+test('authoring an assessment is a separate permission from marking one', () => {
+  // A skill assessor marks papers. Until now the same permission that let
+  // them enter a score also let them rewrite the assessment, publish it and
+  // edit the shared question bank, because there was only one.
+  assert.ok(DEFAULT_ROLE_PERMISSIONS.skill_assessor.includes('talent.assess'));
+  assert.ok(!DEFAULT_ROLE_PERMISSIONS.skill_assessor.includes('assessments.author'));
+
+  // The roles that own assessment content have both.
+  for (const role of ['super_admin', 'ops_manager', 'talent_manager'] as const) {
+    assert.ok(DEFAULT_ROLE_PERMISSIONS[role].includes('assessments.author'), role);
+  }
+});
+
+test('every permission a role names is a real permission', () => {
+  // A typo in a role list is otherwise silent: the permission simply never
+  // matches, and the role quietly cannot do the thing.
+  for (const [role, keys] of Object.entries(DEFAULT_ROLE_PERMISSIONS)) {
+    for (const key of keys) {
+      assert.ok(PERMISSION_KEYS.includes(key), `${role} names "${key}", which does not exist`);
+    }
+  }
 });

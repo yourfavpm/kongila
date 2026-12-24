@@ -1269,6 +1269,10 @@ export type InterviewStatus =
   | 'admin_declined'
   | 'expired'
   | 'cancelled'
+  | 'Held'
+  | 'No-show'
+  | 'held'
+  | 'no_show'
   // Written before the flow above existed. Still in the table.
   | 'Proposed'
   | 'Scheduled'
@@ -1307,6 +1311,10 @@ export interface Interview {
   /** From interviews_admin_outcome_check. The operator's own read. */
   adminOutcome?: 'Proceed to Hire' | 'No Fit' | 'Hold' | null;
   adminNoteInternal?: string | null;
+  attendanceStatus?: 'automatically_detected' | 'manually_confirmed' | 'candidate_no_show' | 'interviewer_no_show' | 'both_no_show' | 'unknown' | null;
+  attendanceConfirmedAt?: string | null;
+  attendanceConfirmedBy?: string | null;
+  evaluationHistory?: Array<{ recommendation: string; notes?: string | null; submittedAt: string; submittedBy: string }>;
   googleCalendarEventId?: string;
   googleCalendarLink?: string;
   rescheduleRequested?: boolean;

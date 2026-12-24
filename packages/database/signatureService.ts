@@ -34,7 +34,7 @@ import { getSupabaseClient } from './index';
 import type { RequestActor as Actor } from './scope';
 import { recordAudit } from './audit';
 import { notifyUsers } from './notify';
-import { complianceRefusal, complianceStatus, isGated, type GatedAction } from '@kongila/workflows';
+import { complianceRefusal, complianceStatus, mandatoryTemplates, isGated, type GatedAction } from '@kongila/workflows';
 import { buildContractDocument, documentToHtml, type ContractDocument } from '@kongila/contracts';
 
 export interface SignatureResult<T = any> {
@@ -350,7 +350,7 @@ export async function complianceGate(
 
   const { data: documents, error: docError } = await supabase
     .from('documents')
-    .select('id, name, type, is_mandatory, is_template, user_id');
+    .select('id, name, type, is_mandatory, is_template, is_hidden, user_id');
 
   if (docError) {
     // Fail closed. A gate that opens when the database is unreachable is
@@ -373,6 +373,7 @@ export async function complianceGate(
       type: d.type,
       isMandatory: d.is_mandatory,
       isTemplate: d.is_template,
+      isHidden: d.is_hidden,
       userId: d.user_id
     })),
     (signatures || []).map((s: any) => ({
@@ -666,7 +667,7 @@ export async function myComplianceStatus(actor: Actor): Promise<SignatureResult>
 
   const { data: documents, error } = await supabase
     .from('documents')
-    .select('id, name, type, is_mandatory, is_template, user_id');
+    .select('id, name, type, description, file_url, file_name, is_mandatory, is_template, is_hidden, user_id');
 
   if (error) return fail(500, error.message);
 
@@ -686,12 +687,41 @@ export async function myComplianceStatus(actor: Actor): Promise<SignatureResult>
     }))
   );
 
+  // Return the actual required templates as well as the summary. The portal
+  // needs their signed file URLs to let the talent review and sign them; an
+  // outstanding ID/name list alone leaves the offer gate with nothing usable.
+  const requiredDocuments = mandatoryTemplates((documents || []).map((d: any) => ({
+    id: String(d.id),
+    name: d.name,
+    type: d.type,
+    isMandatory: d.is_mandatory,
+    isTemplate: d.is_template,
+    isHidden: d.is_hidden,
+    userId: d.user_id
+  })));
+  const signedById = new Map((signed || []).map((row: any) => [String(row.document_id), row.signed_at]));
+  const sourceById = new Map((documents || []).map((row: any) => [String(row.id), row]));
+  const complianceDocuments = requiredDocuments.map((required: any) => {
+    const source: any = sourceById.get(String(required.id));
+    const signedAt = signedById.get(String(required.id)) || null;
+    return {
+      ...required,
+      isMandatory: Boolean(source?.is_mandatory || source?.is_template),
+      description: source?.description || null,
+      fileName: source?.file_name || null,
+      fileUrl: source?.file_url || null,
+      isSigned: Boolean(signedAt),
+      signedAt
+    };
+  });
+
   return {
     ok: true,
     status: 200,
     data: {
       ...status,
-      signedDocumentIds: (signed || []).map((s: any) => String(s.document_id))
+      signedDocumentIds: (signed || []).map((s: any) => String(s.document_id)),
+      documents: complianceDocuments
     }
   };
 }
@@ -703,7 +733,7 @@ export async function getTalentComplianceStatus(talentId: string): Promise<Signa
   if (!id) return fail(400, 'Which candidate?');
   const supabase = getSupabaseClient();
   const [{ data: documents, error: documentError }, { data: signed, error: signatureError }] = await Promise.all([
-    supabase.from('documents').select('id, name, type, is_mandatory, is_template, user_id'),
+    supabase.from('documents').select('id, name, type, is_mandatory, is_template, is_hidden, user_id'),
     supabase.from('document_signatures').select('document_id, signed_at').eq('talent_id', id)
   ]);
   if (documentError) return fail(500, `Required documents could not be checked: ${documentError.message}`);
@@ -713,7 +743,8 @@ export async function getTalentComplianceStatus(talentId: string): Promise<Signa
     id,
     (documents || []).map((document: any) => ({
       id: document.id, name: document.name, type: document.type,
-      isMandatory: document.is_mandatory, isTemplate: document.is_template, userId: document.user_id
+      isMandatory: document.is_mandatory, isTemplate: document.is_template,
+      isHidden: document.is_hidden, userId: document.user_id
     })),
     (signed || []).map((signature: any) => ({ documentId: signature.document_id, talentId: id, signedAt: signature.signed_at }))
   );

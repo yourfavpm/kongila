@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch } from '../lib/apiFetch';
 import { uploadFile, CONTRACT_FILE_TYPES, fileSizeLabel } from '../lib/uploadFile';
+import { confirmInApp } from '@kongila/ui';
 
 /**
  * A party's own contract: download it, sign it, send it back.
@@ -49,7 +50,10 @@ export default function ContractSigningPanel({
   const state = mine?.state || null;
 
   const submit = async (file: File) => {
-    if (!window.confirm(`Submit ${file.name} as your executed contract for Kongila's review?`)) return;
+    if (!await confirmInApp(
+      `Submit ${file.name} as your executed contract for Kongila's review?`,
+      'Submit signed contract'
+    )) return;
     setBusy(true);
     setError('');
     setDone('');

@@ -21,7 +21,9 @@ import AdminTopBar from '../components/AdminTopBar';
 import AdminDashboard from '../components/AdminDashboard';
 import ClientPipelineWorkspace from '../components/ClientPipelineWorkspace';
 import TalentPipelineWorkspace from '../components/TalentPipelineWorkspace';
+import InterviewsWorkspace from '../components/InterviewsWorkspace';
 import EngagementsManager from '../components/EngagementsManager';
+import SettingsCentre from '../components/SettingsCentre';
 // ContractPreparation is no longer mounted here. The Offer Queue is about
 // offers; the contract that follows one lives in Contracts, which now
 // covers the whole lifecycle. openContractForOffer below opens the right
@@ -44,6 +46,8 @@ import {
   requestTitle, requestRoles, requestHeadcount, isMultiRoleRequest
 } from '@kongila/shared-types';
 import AssessmentWizard from '../components/AssessmentWizard';
+import AssessmentsWorkspace from '../components/AssessmentsWorkspace';
+import TalentAssessmentReview from '../components/TalentAssessmentReview';
 import DeleteAccountButton from '../components/DeleteAccountButton';
 import {
   resolveRole,
@@ -130,6 +134,7 @@ interface SupportTicket {
   priority: string;
   createdAt: string;
   lastActivity: string;
+  sla?: { targetHours: number; dueAt: string; responseAt: string | null; state: 'waiting' | 'overdue' | 'met' | 'breached' };
 }
 
 interface SupportMessage {
@@ -1001,9 +1006,11 @@ export default function AdminPanel() {
   // ── Platform settings ───────────────────────────────────────────────────
   const [platformSettings, setPlatformSettings] = useState<any[]>([]);
   const [settingsLoading, setSettingsLoading] = useState(false);
+  const [settingsLoadError, setSettingsLoadError] = useState('');
 
   const loadPlatformSettings = async () => {
     setSettingsLoading(true);
+    setSettingsLoadError('');
     try {
       const response = await apiFetch('/api/settings');
       const payload = await response.json().catch(() => ({}));
@@ -1011,12 +1018,13 @@ export default function AdminPanel() {
       setPlatformSettings(payload.settings || []);
     } catch (err) {
       console.error('[admin] settings not loaded:', err);
+      setSettingsLoadError((err as Error)?.message || 'Could not load platform configuration.');
     } finally {
       setSettingsLoading(false);
     }
   };
 
-  const saveSetting = async (key: string, raw: string) => {
+  const saveSetting = async (key: string, raw: string, expectedValue: unknown, reason?: string) => {
     let value: any;
     try {
       value = JSON.parse(raw);
@@ -1028,20 +1036,24 @@ export default function AdminPanel() {
       const response = await apiFetch('/api/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key, value })
+        body: JSON.stringify({ key, value, expectedValue, reason })
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload?.error || 'That setting was not saved.');
       await loadPlatformSettings();
     } catch (err: any) {
-      alert(err?.message || 'That setting was not saved.');
       await loadPlatformSettings();
+      throw err;
     }
   };
 
   useEffect(() => {
     if (activeTab === 'settings' && isAuthenticated) loadPlatformSettings();
   }, [activeTab, isAuthenticated]);
+
+  useEffect(() => {
+    if (isAuthenticated && currentPermissions.includes('view:settings')) loadPlatformSettings();
+  }, [isAuthenticated, currentPermissions.join(',')]);
 
   // ── Operator accounts ───────────────────────────────────────────────────
   const [operators, setOperators] = useState<any[]>([]);
@@ -1264,7 +1276,10 @@ export default function AdminPanel() {
 
   // ─── METRICS ────────────────────────────────────────────────────────────────
 
-  const metrics = computePlatformMetrics(talents, requests, matches, contracts);
+  const configuredFeeRate = platformSettings.find(setting => setting.key === 'platform_fee_rate')?.value;
+  const metrics = computePlatformMetrics(talents, requests, matches, contracts, {
+    platformFeeRate: typeof configuredFeeRate === 'number' ? configuredFeeRate : null
+  });
   // Contract value under management, not "revenue". Revenue needs a
   // platform fee rate, which is not configured anywhere, so the old figure
   // was contract value times a hardcoded 1.25 presented as money earned.
@@ -1808,6 +1823,7 @@ export default function AdminPanel() {
           body: JSON.stringify({
             action: 'complete',
             interviewId: closingInterviewId,
+            finalize: true,
             outcome: decision
           })
         });
@@ -2174,15 +2190,13 @@ export default function AdminPanel() {
    * over. So an interview nobody rated left the hire with nowhere to go, and
    * the candidate heard nothing either.
    */
-  const recordInterviewOutcome = async (iv: any, held: boolean) => {
+  const recordInterviewOutcome = async (iv: any, held: boolean, noteInput?: string, attendanceInput?: string) => {
     if (saving) return;
-    const outcome = held
-      ? window.prompt(
-          'Your read on the interview — Proceed to Hire, No Fit or Hold. Leave blank if the client has not said yet.',
-          ''
-        )
-      : window.prompt('What happened? The client and the candidate are both told.', '');
-    if (outcome === null) return;
+    const note = noteInput !== undefined ? noteInput : held
+      ? window.prompt('Confirm that this interview took place. Add an optional attendance note.', '')
+      : window.prompt('Record attendance: candidate_no_show, interviewer_no_show, both_no_show or unknown.', 'unknown');
+    if (note === null) return;
+    const attendanceStatus = held ? undefined : (attendanceInput || (['candidate_no_show', 'interviewer_no_show', 'both_no_show', 'unknown'].includes(note.trim()) ? note.trim() : 'unknown'));
 
     setSaving(true);
     try {
@@ -2192,8 +2206,8 @@ export default function AdminPanel() {
           action: 'complete',
           interviewId: iv.id,
           held,
-          outcome: held ? (outcome.trim() || undefined) : undefined,
-          note: held ? undefined : (outcome.trim() || undefined)
+          attendanceStatus,
+          note: note.trim() || undefined
         })
       });
       const payload = await response.json().catch(() => ({}));
@@ -2201,7 +2215,7 @@ export default function AdminPanel() {
 
       setInterviews((current: any[]) => current.map((row: any) =>
         String(row.id) === String(iv.id)
-          ? { ...row, status: payload.interview?.status || row.status, outcome: payload.interview?.outcome }
+          ? { ...row, status: payload.interview?.status || row.status, outcome: payload.interview?.outcome, attendanceStatus: payload.interview?.attendance_status }
           : row
       ));
       if (payload.warnings?.length) {
@@ -2216,8 +2230,67 @@ export default function AdminPanel() {
     }
   };
 
-  const handleDeclineInterviewRequest = async (iv: any) => {
-    const reason = window.prompt('Why is this request not going forward? The client will be told.');
+  const recordInterviewEvaluation = async (iv: any, recommendationInput?: string, notesInput?: string) => {
+    if (saving) return;
+    const recommendation = recommendationInput || window.prompt('Evaluation recommendation: Proceed to Hire, No Fit, or Hold');
+    if (!recommendation) return;
+    const notes = notesInput ?? (window.prompt('Internal evaluation notes (optional)', '') ?? '');
+    setSaving(true);
+    try {
+      const response = await apiFetch('/api/interviews/schedule', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'evaluate', interviewId: iv.id, recommendation: recommendation.trim(), notes: notes.trim() })
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload?.error || 'The evaluation was not saved.');
+      setInterviews((current: any[]) => current.map((row: any) => String(row.id) === String(iv.id)
+        ? { ...row, status: payload.interview?.status || 'Completed', outcome: recommendation.trim(), adminOutcome: recommendation.trim() }
+        : row));
+    } catch (error: any) {
+      alert(error?.message || 'The evaluation was not saved.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const generateInterviewLink = async (iv: any) => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      const response = await apiFetch('/api/interviews/schedule', {
+        method: 'POST', body: JSON.stringify({ action: 'generate_link', interviewId: iv.id })
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload?.error || 'The joining link was not generated.');
+      setInterviews(current => current.map(row => String(row.id) === String(iv.id)
+        ? { ...row, meetingLink: payload.interview?.meeting_link || payload.interview?.meetingLink }
+        : row));
+    } catch (error: any) {
+      alert(error?.message || 'The joining link was not generated.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const cancelInterviewRecord = async (iv: any, reasonInput?: string) => {
+    const reason = reasonInput ?? window.prompt(`Why are you cancelling the interview with ${iv.talentName || 'this candidate'}?`);
+    if (reason === null) return;
+    setSaving(true);
+    try {
+      const response = await apiFetch(`/api/interviews?id=${encodeURIComponent(iv.id)}&reason=${encodeURIComponent(reason.trim())}`, { method: 'DELETE' });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload?.error || 'The interview could not be cancelled.');
+      setInterviews(current => current.map(row => String(row.id) === String(iv.id) ? { ...row, status: 'cancelled', updatedAt: new Date().toISOString() } : row));
+      if (payload.warnings?.length) alert(`Cancelled, but:\n\n${payload.warnings.join('\n')}`);
+    } catch (error: any) {
+      alert(error?.message || 'The interview could not be cancelled.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeclineInterviewRequest = async (iv: any, reasonInput?: string) => {
+    const reason = reasonInput ?? window.prompt('Why is this request not going forward? The client will be told.');
     if (reason === null) return;
     await answerInterviewRequest(iv, 'decline', { reason: reason.trim() });
   };
@@ -2393,7 +2466,12 @@ export default function AdminPanel() {
       return;
     }
 
-    const talentName = talents.find(t => t.id === targetMatch.talentId)?.name || 'Contractor';
+    const targetTalent = talents.find(t => t.id === targetMatch.talentId);
+    const talentName = targetTalent?.name || 'Contractor';
+    const overrideReason = targetTalent?.grade === 'B'
+      ? window.prompt(`Grade B override for ${talentName}. Record why this candidate should be submitted:`)
+      : null;
+    if (targetTalent?.grade === 'B' && !overrideReason?.trim()) return;
 
     // Through the matching route, which writes the match as 'proposed',
     // moves the request and tells the client. This used to set the status
@@ -2409,7 +2487,8 @@ export default function AdminPanel() {
           candidates: [{
             talentId: targetMatch.talentId,
             score: (targetMatch as any).score,
-            breakdown: (targetMatch as any).breakdown
+            breakdown: (targetMatch as any).breakdown,
+            overrideReason
           }]
         })
       });
@@ -2441,6 +2520,76 @@ export default function AdminPanel() {
       }
     } catch (e) { console.error(e); }
     setSaving(false);
+  };
+
+  /**
+   * Publish, pause, resume, archive, restore.
+   *
+   * Returns the server's answer rather than swallowing it, because a refused
+   * publish comes back with the full list of what is missing and the
+   * workspace shows all of it at once.
+   */
+  const handleAssessmentStatus = async (assessment: any, action: string) => {
+    setSaving(true);
+    try {
+      const res = await apiFetch('/api/assessments/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: assessment?.id, action })
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) return { error: body?.error, blockers: body?.blockers };
+      await syncFromDb();
+      return body;
+    } catch (e: any) {
+      return { error: e?.message || 'That did not go through.' };
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  /** Duplicate, delete, the question bank and withdrawing an assignment. */
+  const handleAssessmentManage = async (action: string, payload: Record<string, any>) => {
+    setSaving(true);
+    try {
+      const res = await apiFetch('/api/assessments/manage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, ...payload })
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) return { error: body?.error };
+      await syncFromDb();
+      return body;
+    } catch (e: any) {
+      return { error: e?.message || 'That did not go through.' };
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  /** Marks against the written answers, from the candidate's vetting record. */
+  const handleMarkSubmission = async (
+    resultId: string,
+    marks: Record<string, { score: number; notes?: string }>,
+    reviewerNotes: string
+  ) => {
+    setSaving(true);
+    try {
+      const res = await apiFetch('/api/assessments/mark', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resultId, marks, reviewerNotes: reviewerNotes || undefined })
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) return { error: body?.error || 'Those marks were not saved.' };
+      await syncFromDb();
+      return body;
+    } catch (e: any) {
+      return { error: e?.message || 'Those marks were not saved.' };
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleArchiveAssessment = async (assessmentId: string) => {
@@ -2496,6 +2645,10 @@ export default function AdminPanel() {
       alert(`${talent.name} has edited their profile since being vetted and is flagged for re-review. Clear the flag before shortlisting them.`);
       return;
     }
+    const overrideReason = talent.grade === 'B'
+      ? window.prompt(`Grade B override for ${talent.name}. Record why this candidate should be submitted:`)
+      : null;
+    if (talent.grade === 'B' && !overrideReason?.trim()) return;
     // Was a random number between 84 and 98, with random breakdown bars to
     // match, shown to the client as a match score. It is now the real score
     // from the one scoring function, the same number automatic matching and
@@ -2521,7 +2674,7 @@ export default function AdminPanel() {
         method: 'POST',
         body: JSON.stringify({
           requestId: selectedRequest.id,
-          candidates: [{ talentId, score: matchScore, breakdown: matchBreakdown }]
+          candidates: [{ talentId, score: matchScore, breakdown: matchBreakdown, overrideReason }]
         })
       });
       const result = await res.json().catch(() => ({}));
@@ -2890,6 +3043,7 @@ export default function AdminPanel() {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px', marginBottom: '24px' }}>
               {[
                 { label: 'Status', value: run.status },
+                { label: 'Planned payout date', value: run.payoutDate ? formatDate(run.payoutDate) : 'Not set' },
                 { label: 'People', value: String(run.entryCount ?? run.entries.length) },
                 { label: 'Gross', value: money(run.totalGross) },
                 { label: 'Commission', value: money(run.totalCommission) },
@@ -3020,6 +3174,11 @@ export default function AdminPanel() {
       // holds. The audit trail and the agent console are the existing ones,
       // passed down rather than rebuilt, so nothing about them changes
       // except the room they get.
+      // The activity feed lives in AdminDashboard now. It was a render prop
+      // handing back an unfiltered scroll box of the most recent entries;
+      // the dashboard filters it by what each entry was about and by the
+      // period chosen on the page, which needs the filtering to sit with
+      // the model rather than with the markup.
       case 'overview': return (
         <AdminDashboard
           data={{
@@ -3046,23 +3205,6 @@ export default function AdminPanel() {
             ...(canSeeTab('compliance') ? [{ label: '+ New compliance doc', onClick: () => { setActiveTab('compliance'); setShowDocModal(true); } }] : []),
             ...(canSeeTab('assessments') ? [{ label: '+ New assessment', onClick: () => { setActiveTab('assessments'); setShowAssessmentModal(true); } }] : [])
           ]}
-          renderAuditTrail={() => (
-            <GlassCard>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', maxHeight: '420px', overflowY: 'auto' }}>
-                {auditLogs.length === 0 ? (
-                  <p style={{ color: 'var(--text-muted)', fontSize: '13px', margin: 0 }}>No audit entries yet.</p>
-                ) : auditLogs.slice(0, 30).map(log => (
-                  <div key={log.id} style={{ borderBottom: '1px solid var(--border-glass)', paddingBottom: '10px', display: 'flex', gap: '10px', fontSize: '12px' }}>
-                    <span style={{ color: 'var(--kongila-blue)', fontWeight: 700, flexShrink: 0 }}>[{log.actor}]</span>
-                    <div style={{ flexGrow: 1 }}>
-                      <strong>{log.action}:</strong> {log.details}
-                      <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '2px' }}>{formatDate(log.timestamp)}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </GlassCard>
-          )}
           renderAgentConsole={() => (
             <div className="agent-terminal">
               <div className="terminal-header">
@@ -3188,182 +3330,25 @@ export default function AdminPanel() {
 
       // ── INTERVIEWS ────────────────────────────────────────────────────────
       case 'interviews': return (
-        <div>
-          <div className="page-header">
-            <div>
-              <h1 className="page-title">Interviews</h1>
-              <p className="page-subtitle">All interview sessions — scheduled, rescheduled, and completed.</p>
-            </div>
-          </div>
-          <div className="stats-card-grid" style={{ marginBottom: '24px' }}>
-            {[
-              { label: 'Total', val: interviews.length, color: 'var(--kongila-blue)' },
-              // Counted by stage rather than by matching one status string.
-              // "Scheduled" and "Rescheduled" were the only two counted here,
-              // so a request waiting on operations, one with the candidate and
-              // one the candidate had countered all showed as nothing at all.
-              { label: 'Waiting on you', val: interviews.filter(iv => normalizeInterviewStage(iv.status) === 'client_requested' || normalizeInterviewStage(iv.status) === 'admin_reviewing').length, color: '#C2410C' },
-              { label: 'With candidate', val: interviews.filter(iv => normalizeInterviewStage(iv.status) === 'sent_to_talent').length, color: '#7C3AED' },
-              { label: 'Scheduled', val: interviews.filter(iv => isConfirmedInterview(iv.status)).length, color: '#2563EB' },
-              { label: 'Completed', val: interviews.filter(iv => normalizeInterviewStage(iv.status) === 'completed').length, color: 'var(--accent-green)' },
-            ].map(({ label, val, color }) => (
-              <GlassCard key={label}>
-                <div style={{ fontSize: '11px', color: 'var(--text-secondary)', textTransform: 'uppercase' }}>{label}</div>
-                <div style={{ fontSize: '28px', fontWeight: 700, color, marginTop: '6px' }}>{val}</div>
-              </GlassCard>
-            ))}
-          </div>
-          {/* The queue that did not exist.
-
-              A client's interview request used to be written straight to the
-              candidate, so there was nothing here for operations to act on
-              and no way to turn one down. These are the requests sitting with
-              Kongila: put each to the candidate, moving the time if it needs
-              moving, or tell the client it is not going forward. */}
-          {(() => {
-            const awaitingOps = interviews.filter(iv =>
-              ['client_requested', 'admin_reviewing'].includes(normalizeInterviewStage(iv.status))
-            );
-            if (awaitingOps.length === 0) return null;
-            return (
-              <GlassCard style={{ marginBottom: '24px', borderColor: '#FDBA74' }}>
-                <h3 style={{ fontSize: '15px', fontWeight: 700, marginBottom: '4px' }}>
-                  Waiting on you ({awaitingOps.length})
-                </h3>
-                <p style={{ fontSize: '12px', color: 'var(--text-secondary)', margin: '0 0 16px' }}>
-                  Clients have asked for these. The candidate has not been contacted yet.
-                </p>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  {awaitingOps.map(iv => (
-                    <div key={iv.id} style={{
-                      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                      gap: '16px', flexWrap: 'wrap', padding: '14px 16px', borderRadius: '10px',
-                      border: '1px solid var(--border-glass)', background: 'var(--bg-tertiary)'
-                    }}>
-                      <div style={{ minWidth: '240px', flex: 1 }}>
-                        <div style={{ fontSize: '13px', fontWeight: 700 }}>{iv.title}</div>
-                        <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                          {iv.clientName || 'Client'} → {iv.talentName || 'candidate'} · {iv.date} {iv.time}
-                          {iv.durationMinutes ? ` · ${iv.durationMinutes} min` : ''}
-                        </div>
-                        {Array.isArray(iv.proposedSlots) && iv.proposedSlots.length > 1 && (
-                          <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '6px' }}>
-                            Client also offered:{' '}
-                            {iv.proposedSlots.slice(1).map((slot: string) =>
-                              formatInstantInZone(slot, iv.clientTimezone || viewerTimeZone())
-                            ).join(' · ')}
-                          </div>
-                        )}
-                        {iv.notes && (
-                          <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '6px', lineHeight: 1.5 }}>
-                            {iv.notes}
-                          </div>
-                        )}
-                      </div>
-                      <div style={{ display: 'flex', gap: '8px' }}>
-                        <button
-                          onClick={() => handleSendInterviewToTalent(iv)}
-                          disabled={saving}
-                          style={{ padding: '8px 14px', borderRadius: '8px', background: '#2563EB', color: '#fff', border: 'none', cursor: saving ? 'not-allowed' : 'pointer', fontSize: '12px', fontWeight: 700 }}
-                        >
-                          Send to candidate
-                        </button>
-                        <button
-                          onClick={() => handleDeclineInterviewRequest(iv)}
-                          disabled={saving}
-                          style={{ padding: '8px 14px', borderRadius: '8px', background: 'transparent', color: '#DC2626', border: '1px solid #DC2626', cursor: saving ? 'not-allowed' : 'pointer', fontSize: '12px', fontWeight: 700 }}
-                        >
-                          Decline
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </GlassCard>
-            );
-          })()}
-
-          <GlassCard>
-            <h3 style={{ fontSize: '15px', fontWeight: 600, marginBottom: '16px' }}>All Interviews</h3>
-            {interviews.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: '48px', color: 'var(--text-muted)' }}>
-                <div style={{ fontSize: '40px', marginBottom: '10px' }}>📅</div>
-                <p>No interviews yet. They appear here once clients book from their Scheduling module.</p>
-              </div>
-            ) : (
-              <div style={{ overflowX: 'auto' }}>
-                <table className="custom-table">
-                  <thead><tr>{['Title', 'Candidate', 'Client', 'Date & Time', 'Status', 'Actions'].map(h => <th key={h}>{h}</th>)}</tr></thead>
-                  <tbody>
-                    {interviews.map(iv => (
-                      <tr key={iv.id}>
-                        <td>
-                          <div style={{ fontWeight: 600, fontSize: '13px' }}>{iv.title}</div>
-                          {iv.notes && <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{iv.notes.slice(0, 50)}{iv.notes.length > 50 ? '…' : ''}</div>}
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            {iv.talentAvatar && <img src={iv.talentAvatar} alt="" style={{ width: '28px', height: '28px', borderRadius: '50%', objectFit: 'cover' }} />}
-                            <span style={{ fontSize: '13px', fontWeight: 600 }}>{iv.talentName}</span>
-                          </div>
-                        </td>
-                        <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{iv.clientName || '—'}</td>
-                        <td>
-                          <div style={{ fontSize: '13px', fontWeight: 600 }}>{iv.date}</div>
-                          <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{iv.time}</div>
-                        </td>
-                        <td>
-                          <Chip label={describeInterviewStage(iv.status).label} />
-                          {normalizeInterviewStage(iv.status) === 'talent_countered' && (
-                            <div style={{ fontSize: '10px', color: '#92400E', marginTop: '4px', fontWeight: 700 }}>
-                              Candidate proposed {iv.proposedNewDate} {iv.proposedNewTime} — with the client
-                            </div>
-                          )}
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                            {iv.meetingLink && <a href={iv.meetingLink} target="_blank" rel="noreferrer" style={{ padding: '3px 8px', borderRadius: '6px', background: '#2563EB', color: '#fff', fontWeight: 600, fontSize: '10px', textDecoration: 'none' }}>Join</a>}
-                            {/* Only once it is confirmed and its time has
-                                passed. Before that there is nothing to
-                                record, and offering the button anyway is how
-                                interviews get closed out by mistake. */}
-                            {isConfirmedInterview(iv.status)
-                              && interviewInstant(iv)
-                              && new Date(interviewInstant(iv) as string).getTime() < Date.now() && (
-                              <>
-                                <button onClick={() => recordInterviewOutcome(iv, true)} disabled={saving} style={{ padding: '3px 8px', borderRadius: '6px', background: '#13866F', color: '#fff', border: 'none', cursor: saving ? 'not-allowed' : 'pointer', fontSize: '10px', fontWeight: 700 }}>Mark as held</button>
-                                <button onClick={() => recordInterviewOutcome(iv, false)} disabled={saving} style={{ padding: '3px 8px', borderRadius: '6px', background: 'transparent', color: '#BD4D58', border: '1px solid #BD4D58', cursor: saving ? 'not-allowed' : 'pointer', fontSize: '10px', fontWeight: 700 }}>Did not happen</button>
-                              </>
-                            )}
-                            {iv.googleCalendarLink && <a href={iv.googleCalendarLink} target="_blank" rel="noreferrer" style={{ padding: '3px 8px', borderRadius: '6px', border: '1px solid var(--border-glass)', color: 'var(--text-secondary)', fontSize: '10px', textDecoration: 'none' }}>📅 Cal</a>}
-                            {iv.rescheduleRequested && (
-                              <div style={{ display: 'flex', gap: '4px', marginTop: '4px', width: '100%' }}>
-                                {iv.rescheduleRequestedBy === 'talent' && iv.clientId ? (
-                                  <span style={{ padding: '4px 7px', borderRadius: '6px', background: '#FEF3C7', color: '#92400E', fontSize: '10px', fontWeight: 700 }}>
-                                    Sent to client · awaiting their decision
-                                  </span>
-                                ) : (
-                                  <>
-                                    <button onClick={() => handleGlobalApproveReschedule(iv)} style={{ padding: '3px 8px', borderRadius: '6px', background: '#10B981', color: '#fff', border: 'none', cursor: 'pointer', fontSize: '10px', fontWeight: 600 }}>Approve</button>
-                                    <button onClick={() => handleGlobalRejectReschedule(iv)} style={{ padding: '3px 8px', borderRadius: '6px', background: '#EF4444', color: '#fff', border: 'none', cursor: 'pointer', fontSize: '10px', fontWeight: 600 }}>Reject</button>
-                                  </>
-                                )}
-                                <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>{iv.proposedNewDate} {iv.proposedNewTime} - {iv.rescheduleReason}</div>
-                              </div>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </GlassCard>
-        </div>
+        <InterviewsWorkspace
+          interviews={interviews}
+          saving={saving}
+          loading={loading || isRefreshingResourceData}
+          error={dataLoadError}
+          onReload={syncFromDb}
+          onSend={handleSendInterviewToTalent}
+          onDecline={handleDeclineInterviewRequest}
+          onAttendance={recordInterviewOutcome}
+          onEvaluate={recordInterviewEvaluation}
+          onGenerateLink={generateInterviewLink}
+          onCancel={cancelInterviewRecord}
+          onApproveReschedule={handleGlobalApproveReschedule}
+          onRejectReschedule={handleGlobalRejectReschedule}
+          urlQuery={router.query}
+          onQueryConsumed={clearFilterQuery}
+        />
       );
 
-      // ── VETTING ────────────────────────────────────────────────────────────
       case 'vetting': return (
         <div>
           <div className="page-header">
@@ -3824,6 +3809,7 @@ export default function AdminPanel() {
                                    to an operator whose candidate had already
                                    submitted, and the only way on was to mark
                                    the stage complete by hand. */
+                                <>
                                 <div style={{ padding: '24px', background: 'rgba(139, 92, 246, 0.08)', borderRadius: '12px', border: '1px solid rgba(139, 92, 246, 0.3)' }}>
                                   <div style={{ fontSize: '15px', fontWeight: 800, color: '#6D28D9', marginBottom: '6px' }}>
                                     Submitted — waiting on your marking
@@ -3835,23 +3821,39 @@ export default function AdminPanel() {
                                     This stage cannot be scored until they have one, because the running
                                     total is not the candidate's score yet.
                                   </div>
+                                  {/*
+                                    Marking happens here, in the candidate's
+                                    own record, rather than behind a button.
+
+                                    This was a "Mark this submission" button
+                                    that set `showGradingModal`. That modal
+                                    was rendered inside `case 'assessments'`,
+                                    so it only existed while the Skill
+                                    Assessments tab was the active one — from
+                                    vetting the button set the state and
+                                    nothing appeared. A candidate's written
+                                    answers could not be marked from the
+                                    vetting flow at all.
+                                  */}
                                   <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
-                                    <button
-                                      onClick={() => {
-                                        setSelectedAssessmentResultForReview(submittedResult);
-                                        setGradingScores((submittedResult as any)?.subjectiveScores || {});
-                                        setGradingNotes((submittedResult as any)?.reviewerNotes || '');
-                                        setShowGradingModal(true);
-                                      }}
-                                      style={{ padding: '12px 20px', borderRadius: '10px', border: 'none', cursor: 'pointer', background: '#6D28D9', color: '#fff', fontSize: '14px', fontWeight: 800 }}
-                                    >
-                                      Mark this submission
-                                    </button>
                                     <button disabled={saving} onClick={() => handleStageDecision(1, 'Reject', undefined, stageNotesInput)} style={{ padding: '12px 20px', borderRadius: '10px', border: '1px solid #EF4444', cursor: 'pointer', background: 'transparent', color: '#EF4444', fontSize: '14px', fontWeight: 700 }}>
                                       ❌ Reject
                                     </button>
                                   </div>
                                 </div>
+
+                                <TalentAssessmentReview
+                                  talentId={String(selectedTalent?.id || '')}
+                                  results={assessmentResults}
+                                  assessments={skillAssessments}
+                                  questions={assessmentQuestions}
+                                  canMark={can('talent.assess')}
+                                  saving={saving}
+                                  onMark={handleMarkSubmission}
+                                  focusResultId={String((submittedResult as any)?.id || '')}
+                                  onOpenAssessment={() => setActiveTab('assessments')}
+                                />
+                                </>
                               ) : !assessmentResultReceived ? (
                                 <div style={{ textAlign: 'center', padding: '32px 24px', background: 'var(--bg-tertiary)', borderRadius: '12px', border: '1px dashed var(--border-glass)' }}>
                                   <div style={{ fontSize: '36px', marginBottom: '12px' }}>⏳</div>
@@ -4813,449 +4815,36 @@ export default function AdminPanel() {
       );
 
       case 'assessments': return (
-        <div>
-          <div className="page-header">
-            <div><h1 className="page-title">Skill Assessments</h1><p className="page-subtitle">Create and manage technical assessments — assign to talents, track results.</p></div>
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <button onClick={() => setShowResultModal(true)} className="btn-secondary" style={{ fontSize: '13px', height: '40px', padding: '0 16px', borderRadius: '10px' }}>Record Result</button>
-              <button onClick={() => setShowAssessmentModal(true)} className="btn-primary" style={{ fontSize: '13px', height: '40px', padding: '0 18px', borderRadius: '10px' }}>+ Create Assessment</button>
-            </div>
-          </div>
-
-          {assessments.length === 0 ? (
-            <GlassCard style={{ textAlign: 'center', padding: '60px' }}>
-              <div style={{ fontSize: '48px', marginBottom: '12px' }}>🎯</div>
-              <h3 style={{ fontSize: '17px', fontWeight: 600, marginBottom: '8px' }}>No Assessments Yet</h3>
-              <p style={{ color: 'var(--text-secondary)', fontSize: '14px', marginBottom: '20px' }}>Create skill assessments to evaluate talent technical proficiency.</p>
-              <button onClick={() => setShowAssessmentModal(true)} className="btn-primary" style={{ height: '40px', padding: '0 20px', borderRadius: '10px' }}>Create First Assessment</button>
-            </GlassCard>
-          ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))', gap: '20px' }}>
-              {assessments.map(assessment => {
-                const results = assessmentResults.filter(r => r.assessmentId === assessment.id);
-                const passed = results.filter(r => r.passed).length;
-                
-                // Calculate question count dynamically
-                let qCount = 0;
-                let totalTime = assessment.total_time_limit_minutes || 0;
-                assessment.categories?.forEach(catId => {
-                  const cat = assessmentCategories.find(c => c.id === catId);
-                  if (cat && cat.questions) {
-                    qCount += cat.questions.length;
-                  } else {
-                     // check questions list directly
-                     qCount += assessmentQuestions.filter(q => q.category_id === catId).length;
-                  }
-                  if (!assessment.total_time_limit_minutes && cat) {
-                    totalTime += cat.time_limit_minutes || 0;
-                  }
-                });
-
-                return (
-                  <GlassCard key={assessment.id}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '12px' }}>
-                      <div>
-                        <h3 style={{ fontSize: '15px', fontWeight: 700 }}>{assessment.title}</h3>
-                        <p style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '4px' }}>{assessment.description}</p>
-                      </div>
-                      <Chip label={assessment.status} />
-                    </div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginBottom: '12px' }}>
-                      <span style={{ fontSize: '10px', padding: '2px 7px', borderRadius: '999px', background: 'var(--kongila-blue-glow)', color: 'var(--kongila-blue)', fontWeight: 500 }}>Target: {assessment.role_targeted}</span>
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px', fontSize: '11px', marginBottom: '14px' }}>
-                      <div style={{ background: 'var(--bg-tertiary)', borderRadius: '6px', padding: '8px', textAlign: 'center' }}>
-                        <div style={{ color: 'var(--text-muted)' }}>Questions</div>
-                        <div style={{ fontWeight: 700, fontSize: '16px' }}>{qCount}</div>
-                      </div>
-                      <div style={{ background: 'var(--bg-tertiary)', borderRadius: '6px', padding: '8px', textAlign: 'center' }}>
-                        <div style={{ color: 'var(--text-muted)' }}>Time Limit</div>
-                        <div style={{ fontWeight: 700, fontSize: '16px' }}>{totalTime}m</div>
-                      </div>
-                      <div style={{ background: 'var(--bg-tertiary)', borderRadius: '6px', padding: '8px', textAlign: 'center' }}>
-                        <div style={{ color: 'var(--text-muted)' }}>Pass Score</div>
-                        <div style={{ fontWeight: 700, fontSize: '16px' }}>{assessment.passing_score}%</div>
-                      </div>
-                    </div>
-                    {results.length > 0 && (
-                      <div style={{ marginBottom: '12px', padding: '10px', background: 'var(--bg-tertiary)', borderRadius: '8px', fontSize: '12px' }}>
-                        <strong>Results:</strong> {results.length} submitted · {passed} passed ({results.length > 0 ? Math.round((passed / results.length) * 100) : 0}% pass rate)
-                      </div>
-                    )}
-                    <div style={{ display: 'flex', gap: '6px' }}>
-                      <button onClick={async () => {
-                        // Check if it has results
-                        if (results.length > 0) {
-                           // If has results, we want to clone and archive
-                           if (await confirmInApp("This assessment has already been taken. Editing it will create a new version and archive this one so that existing results are not affected. Proceed?", 'Create a new assessment version')) {
-                             const newTitle = assessment.title + " (Edited)";
-                             setAssessmentToEdit({ ...assessment, id: undefined, title: newTitle, status: 'draft' });
-                             setShowAssessmentModal(true);
-                           }
-                        } else {
-                          // No results, can edit directly
-                          setAssessmentToEdit(assessment);
-                          setShowAssessmentModal(true);
-                        }
-                      }} style={{ fontSize: '11px', padding: '4px 10px', borderRadius: '6px', background: 'var(--bg-tertiary)', border: '1px solid var(--border-glass)', cursor: 'pointer', color: 'var(--kongila-blue)' }}>Edit</button>
-                      {assessment.status === 'published' && <button onClick={() => {}} style={{ fontSize: '11px', padding: '4px 10px', borderRadius: '6px', background: 'var(--bg-tertiary)', border: '1px solid var(--border-glass)', cursor: 'pointer', color: 'var(--text-secondary)' }}>Archive</button>}
-                    </div>
-                  </GlassCard>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Assessment Results Table */}
-          {assessmentResults.length > 0 && (
-            <div style={{ marginTop: '32px' }}>
-              <h3 style={{ fontSize: '16px', fontWeight: 600, marginBottom: '16px' }}>All Assessment Results</h3>
-              <div className="table-container">
-                <table className="custom-table">
-                  <thead><tr>{['Talent', 'Assessment', 'Score', 'Passed', 'Completed', 'Actions'].map(h => <th key={h}>{h}</th>)}</tr></thead>
-                  <tbody>
-                    {assessmentResults.map(r => {
-                      const talent = talents.find(t => t.id === r.talentId);
-                      const assessment = assessments.find(a => a.id === r.assessmentId);
-                      
-                      // Calculate displayed score
-                      let dispScore = r.score;
-                      if (dispScore == null) {
-                         dispScore = r.autoScore ?? undefined;
-                      }
-
-                      let isPassed = false;
-                      if (r.passed != null) {
-                        isPassed = r.passed;
-                      } else if (r.autoScore != null && !r.hasSubjective) {
-                         isPassed = r.autoScore >= (assessment?.passing_score || 70);
-                      }
-
-                      return (
-                        <tr key={r.id}>
-                          <td style={{ fontWeight: 600, fontSize: '13px' }}>{talent?.name || r.talentId}</td>
-                          <td style={{ fontSize: '12px' }}>{assessment?.title || r.assessmentId}</td>
-                          <td style={{ fontWeight: 700, color: (dispScore ?? 0) >= (assessment?.passing_score || 70) ? 'var(--accent-green)' : 'var(--accent-magenta)', fontSize: '14px' }}>{dispScore ?? '—'}%</td>
-                          <td><Chip label={r.passed != null ? (r.passed ? 'Passed' : 'Failed') : (r.autoScore != null && !r.hasSubjective ? (isPassed ? 'Passed' : 'Failed') : 'Pending Review')} /></td>
-                          <td style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{formatDate(r.submittedAt || r.completedAt || '')}</td>
-                          <td>
-                            <button 
-                              onClick={() => {
-                                setSelectedAssessmentResultForReview(r);
-                                setGradingScores((r as any).subjectiveScores || {});
-                                setGradingNotes((r as any).reviewerNotes || '');
-                                setShowGradingModal(true);
-                              }}
-                              style={{ fontSize: '11px', padding: '4px 10px', borderRadius: '6px', background: 'var(--kongila-blue-glow)', color: 'var(--kongila-blue)', border: '1px solid rgba(0, 71, 204, 0.2)', cursor: 'pointer', fontWeight: 600 }}
-                            >
-                              Review Submission
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {showAssessmentModal && (
-            <AssessmentWizard
-              globalCategories={assessmentCategories}
-              globalQuestions={assessmentQuestions}
-              initialAssessment={assessmentToEdit}
-              onClose={() => {
-                setShowAssessmentModal(false);
-                setAssessmentToEdit(null);
-              }}
-              onSuccess={() => {
-                setShowAssessmentModal(false);
-                setAssessmentToEdit(null);
-                syncFromDb();
-              }}
-            />
-          )}
-
-          {/* Record Result Modal */}
-          {showResultModal && (
-            <div className="modal-overlay" onClick={e => { if (e.target === e.currentTarget) setShowResultModal(false); }}>
-              <div className="modal-content" style={{ padding: '32px', maxWidth: '480px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
-                  <h2 style={{ fontSize: '18px', fontWeight: 700 }}>Record Assessment Result</h2>
-                  <button onClick={() => setShowResultModal(false)} style={{ background: 'none', border: 'none', fontSize: '20px', cursor: 'pointer', color: 'var(--text-secondary)' }}>✕</button>
-                </div>
-                <form onSubmit={handleRecordResult}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                    <div>
-                      <label className="form-label">Assessment</label>
-                      <select className="form-select" value={resultForm.assessmentId} onChange={e => setResultForm({ ...resultForm, assessmentId: e.target.value })} required>
-                        <option value="">Select assessment...</option>
-                        {assessments.map(a => <option key={a.id} value={a.id}>{a.title}</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="form-label">Talent</label>
-                      <select className="form-select" value={resultForm.talentId} onChange={e => setResultForm({ ...resultForm, talentId: e.target.value })} required>
-                        <option value="">Select talent...</option>
-                        {talents.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="form-label">Score (%)</label>
-                      <input type="number" className="form-input" value={resultForm.score} onChange={e => setResultForm({ ...resultForm, score: e.target.value, passed: Number(e.target.value) >= (assessments.find(a => a.id === resultForm.assessmentId)?.passing_score || 70) })} min="0" max="100" required />
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <input type="checkbox" id="passed" checked={resultForm.passed} onChange={e => setResultForm({ ...resultForm, passed: e.target.checked })} style={{ width: '16px', height: '16px' }} />
-                      <label htmlFor="passed" style={{ fontSize: '13px', fontWeight: 500 }}>Mark as Passed</label>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', gap: '12px', marginTop: '24px' }}>
-                    <button type="submit" className="btn-primary" style={{ flex: 1, opacity: saving ? 0.7 : 1 }}>{saving ? 'Saving...' : 'Record Result'}</button>
-                    <button type="button" onClick={() => setShowResultModal(false)} className="btn-secondary" style={{ flex: 1 }}>Cancel</button>
-                  </div>
-                </form>
-              </div>
-            </div>
-          )}
-
-          {/* Grading Modal */}
-          {showGradingModal && selectedAssessmentResultForReview && (() => {
-             const r = selectedAssessmentResultForReview;
-             const asmnt = assessments.find((a: any) => a.id === r.assessmentId);
-             const talent = talents.find(t => t.id === r.talentId);
-             const cats = asmnt?.categories?.map((catId: string) => assessmentCategories.find(c => c.id === catId)).filter(Boolean) || [];
-
-             return (
-              <div className="modal-overlay" onClick={e => { if (e.target === e.currentTarget) setShowGradingModal(false); }}>
-                <div className="modal-content" style={{ padding: '32px', maxWidth: '800px', maxHeight: '90vh', overflowY: 'auto', background: 'var(--bg-secondary)' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px', borderBottom: '1px solid var(--border-glass)', paddingBottom: '16px' }}>
-                    <div>
-                      <h2 style={{ fontSize: '20px', fontWeight: 800 }}>Review Submission</h2>
-                      <div style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '4px' }}>
-                        {talent?.name} · {asmnt?.title}
-                      </div>
-                    </div>
-                    <button onClick={() => setShowGradingModal(false)} style={{ background: 'none', border: 'none', fontSize: '24px', cursor: 'pointer', color: 'var(--text-secondary)' }}>✕</button>
-                  </div>
-                  
-                  <form onSubmit={handleSubmitGrading}>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '32px' }}>
-                      {cats.map((cat: any, i: number) => {
-                        const qs = assessmentQuestions.filter(q => q.category_id === cat.id);
-                        return (
-                          <div key={cat.id} style={{ background: 'var(--bg-primary)', padding: '20px', borderRadius: '12px', border: '1px solid var(--border-glass)' }}>
-                            <div style={{ fontSize: '15px', fontWeight: 700, marginBottom: '16px', color: 'var(--kongila-blue)' }}>{i + 1}. {cat.name}</div>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                              {qs.map((q: any, j: number) => {
-                                const isMCQ = q.type === 'multiple_choice';
-                                // The answer may be under either key: objective
-                                // answers are stored apart from written ones.
-                                const userAns = r.answers?.[q.id] ?? r.subjectiveAnswers?.[q.id];
-                                // correct_answer and question_text are the real
-                                // column names. This read q.correct_options and
-                                // q.text, which do not exist, so every multiple
-                                // choice was drawn as wrong and every question
-                                // showed a blank prompt.
-                                const key = q.correct_answer ?? q.correct_options;
-                                const keyList = Array.isArray(key) ? key : (key == null ? [] : [key]);
-                                const given = Array.isArray(userAns) ? userAns : (userAns == null ? [] : [userAns]);
-                                const isCorrect = isMCQ
-                                  && keyList.length > 0
-                                  && keyList.length === given.length
-                                  && keyList.every((k: any) => given.map(String).includes(String(k)));
-                                const questionText = q.question_text || q.text || '(this question has no text)';
-
-                                return (
-                                  <div key={q.id} style={{ padding: '16px', background: 'var(--bg-tertiary)', borderRadius: '8px' }}>
-                                    <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '12px' }}>Q{j + 1}: {questionText}</div>
-                                    
-                                    {isMCQ ? (
-                                      <div>
-                                        <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '8px' }}>Answers (Auto-scored):</div>
-                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                          {(q.options || []).map((opt: string) => {
-                                            const isSelected = given.map(String).includes(String(opt));
-                                            const isActualCorrect = keyList.map(String).includes(String(opt));
-                                            let bg = 'transparent';
-                                            let border = '1px solid var(--border-glass)';
-                                            if (isSelected && isActualCorrect) { bg = 'rgba(16,185,129,0.1)'; border = '1px solid var(--accent-green)'; }
-                                            else if (isSelected && !isActualCorrect) { bg = 'rgba(239,68,68,0.1)'; border = '1px solid var(--accent-magenta)'; }
-                                            else if (!isSelected && isActualCorrect) { border = '1px dashed var(--accent-green)'; }
-                                            
-                                            return (
-                                              <div key={opt} style={{ padding: '8px 12px', borderRadius: '6px', fontSize: '12px', background: bg, border }}>
-                                                {opt} {isSelected && ' (Selected)'} {isActualCorrect && ' (Correct)'}
-                                              </div>
-                                            );
-                                          })}
-                                        </div>
-                                        <div style={{ marginTop: '10px', fontSize: '12px', fontWeight: 600, color: isCorrect ? 'var(--accent-green)' : 'var(--accent-magenta)' }}>
-                                          {userAns === undefined
-                                            ? '— Not answered'
-                                            : isCorrect ? '✅ Correct' : '❌ Incorrect'}
-                                          {' '}(worth {q.scoring_weight || 1} mark{(q.scoring_weight || 1) === 1 ? '' : 's'})
-                                        </div>
-                                      </div>
-                                    ) : (
-                                      <div>
-                                        <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '8px' }}>Talent's Answer:</div>
-                                        <div style={{ padding: '12px', background: 'var(--bg-primary)', borderRadius: '6px', fontSize: '13px', border: '1px solid var(--border-glass)', whiteSpace: 'pre-wrap', marginBottom: '12px' }}>
-                                          {r.subjectiveAnswers?.[q.id] || r.answers?.[q.id] || <span style={{ color: 'var(--text-muted)' }}>No answer provided.</span>}
-                                        </div>
-                                        {/* A mark and the reasoning behind it.
-                                            The mark alone is not reviewable and
-                                            cannot be explained to a candidate
-                                            who asks why they scored what they
-                                            did, so the note travels with it. */}
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '10px' }}>
-                                          <label style={{ fontSize: '12px', fontWeight: 600 }}>Marks out of {q.max_score || 10}:</label>
-                                          <input
-                                            type="number"
-                                            min="0"
-                                            max={q.max_score || 10}
-                                            value={markValue(q.id) ?? ''}
-                                            onChange={e => {
-                                              // An emptied box means "not
-                                              // marked yet", which is a
-                                              // different thing from zero and
-                                              // has to stay different: zero is
-                                              // a mark, and the paper is only
-                                              // finished when every answer has
-                                              // one.
-                                              const raw = e.target.value;
-                                              setGradingScores((prev: any) => {
-                                                const next = { ...prev };
-                                                if (raw === '') delete next[q.id];
-                                                else next[q.id] = { ...(toMark(prev[q.id]) || {}), score: Number(raw) };
-                                                return next;
-                                              });
-                                            }}
-                                            style={{ width: '90px', padding: '6px 10px', borderRadius: '6px', border: '1px solid var(--border-glass)', background: 'var(--bg-secondary)', color: 'var(--text-primary)' }}
-                                          />
-                                          {markValue(q.id) === undefined && (
-                                            <span style={{ fontSize: '11px', color: 'var(--accent-gold)', fontWeight: 600 }}>Not marked</span>
-                                          )}
-                                        </div>
-                                        <textarea
-                                          placeholder="Why this mark — the candidate sees this with their result."
-                                          rows={2}
-                                          value={markNote(q.id)}
-                                          onChange={e => setGradingScores((prev: any) => ({
-                                            ...prev,
-                                            [q.id]: { ...(toMark(prev[q.id]) || { score: undefined }), notes: e.target.value }
-                                          }))}
-                                          style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid var(--border-glass)', background: 'var(--bg-secondary)', color: 'var(--text-primary)', fontSize: '12px', fontFamily: 'inherit', resize: 'vertical' }}
-                                        />
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                    
-                    {/* Overall feedback, and the paper adding up as it is
-                        marked. The operator had no way to see what the marks
-                        came to until the screen closed, and no way to say
-                        anything to the candidate at all. */}
-                    <div style={{ marginTop: '24px' }}>
-                      <label style={{ fontSize: '13px', fontWeight: 700, display: 'block', marginBottom: '8px' }}>
-                        Feedback for the candidate
-                      </label>
-                      <textarea
-                        rows={3}
-                        value={gradingNotes}
-                        onChange={e => setGradingNotes(e.target.value)}
-                        placeholder="How they did overall, and what would have made it stronger."
-                        style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-glass)', background: 'var(--bg-tertiary)', color: 'var(--text-primary)', fontSize: '13px', fontFamily: 'inherit', resize: 'vertical' }}
-                      />
-                    </div>
-
-                    {(() => {
-                      // The running total, from the same rule the server
-                      // applies. An unmarked written answer counts towards
-                      // the total and earns nothing, so this figure can only
-                      // rise as marking goes on.
-                      const inAssessment = new Set((asmnt?.categories || []).map((c: any) => String(c)));
-                      const paper = assessmentQuestions.filter((q: any) => inAssessment.has(String(q.category_id)));
-                      let earned = 0;
-                      let max = 0;
-                      const unmarked: string[] = [];
-
-                      for (const q of paper) {
-                        if (q.type === 'multiple_choice') {
-                          const weight = Number(q.scoring_weight) > 0 ? Number(q.scoring_weight) : 1;
-                          max += weight;
-                          const key = q.correct_answer ?? q.correct_options;
-                          const keyList = Array.isArray(key) ? key : (key == null ? [] : [key]);
-                          const ansRaw = r.answers?.[q.id] ?? r.subjectiveAnswers?.[q.id];
-                          const given = Array.isArray(ansRaw) ? ansRaw : (ansRaw == null ? [] : [ansRaw]);
-                          if (keyList.length > 0 && keyList.length === given.length
-                              && keyList.every((k: any) => given.map(String).includes(String(k)))) {
-                            earned += weight;
-                          }
-                          continue;
-                        }
-                        const qMax = Number(q.max_score) > 0 ? Number(q.max_score) : 10;
-                        max += qMax;
-                        const mark = markValue(q.id);
-                        if (mark === undefined) unmarked.push(q.id);
-                        else earned += Math.max(0, Math.min(qMax, mark));
-                      }
-
-                      const pct = max === 0 ? 0 : Math.round((earned / max) * 100);
-                      const passMark = asmnt?.passing_score;
-                      const done = unmarked.length === 0;
-
-                      return (
-                        <div style={{
-                          marginTop: '20px', padding: '16px 18px', borderRadius: '12px',
-                          background: 'var(--bg-tertiary)', border: '1px solid var(--border-glass)',
-                          display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                          gap: '16px', flexWrap: 'wrap'
-                        }}>
-                          <div>
-                            <div style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 600 }}>
-                              {done ? 'FINAL SCORE' : 'RUNNING TOTAL'}
-                            </div>
-                            <div style={{ fontSize: '24px', fontWeight: 800, marginTop: '2px' }}>
-                              {pct}%
-                              <span style={{ fontSize: '13px', fontWeight: 500, color: 'var(--text-muted)' }}>
-                                {' '}· {earned} of {max} marks
-                              </span>
-                            </div>
-                          </div>
-                          <div style={{ fontSize: '12px', color: 'var(--text-secondary)', textAlign: 'right', maxWidth: '300px' }}>
-                            {done
-                              ? (passMark != null
-                                  ? (pct >= passMark
-                                      ? `At or above the ${passMark}% pass mark.`
-                                      : `Below the ${passMark}% pass mark.`)
-                                  : 'This assessment has no pass mark set.')
-                              : `${unmarked.length} written answer${unmarked.length === 1 ? '' : 's'} still to mark. `
-                                + 'Saving now keeps this in the review queue.'}
-                          </div>
-                        </div>
-                      );
-                    })()}
-
-                    <div style={{ display: 'flex', gap: '12px', marginTop: '20px', position: 'sticky', bottom: '-32px', background: 'var(--bg-secondary)', padding: '16px 0', borderTop: '1px solid var(--border-glass)' }}>
-                      <button type="submit" className="btn-primary" style={{ flex: 1, opacity: saving ? 0.7 : 1 }}>{saving ? 'Saving…' : 'Save marks'}</button>
-                      <button type="button" onClick={() => setShowGradingModal(false)} className="btn-secondary" style={{ flex: 1 }}>Cancel</button>
-                    </div>
-                  </form>
-                </div>
-              </div>
-             );
-          })()}
-        </div>
+        <AssessmentsWorkspace
+          assessments={skillAssessments}
+          categories={assessmentCategories}
+          questions={assessmentQuestions}
+          results={assessmentResults}
+          assignments={talentSkillAssessments}
+          talents={talents}
+          canAuthor={can('assessments.author')}
+          canAssign={can('talent.assess')}
+          saving={saving}
+          onCreate={() => { setAssessmentToEdit(null); setShowAssessmentModal(true); }}
+          onEdit={(assessment: any) => { setAssessmentToEdit(assessment); setShowAssessmentModal(true); }}
+          onPreview={(assessment: any) => { setAssessmentToEdit(assessment); setShowAssessmentModal(true); }}
+          onStatus={handleAssessmentStatus}
+          onManage={handleAssessmentManage}
+          onCreateQuestion={() => { setAssessmentToEdit(null); setShowAssessmentModal(true); }}
+          onEditQuestion={() => { setAssessmentToEdit(null); setShowAssessmentModal(true); }}
+          onOpenVetting={(talentId: string) => {
+            // The submission is evaluated in the candidate's record, not
+            // here. This is the link across; the marking lives at stage 1.
+            setActiveTab('vetting');
+            setTalentSearchQuery(
+              String(talents.find((t: any) => String(t.id) === String(talentId))?.name || '')
+            );
+          }}
+          urlQuery={router.query}
+          onQueryConsumed={clearFilterQuery}
+        />
       );
 
-      // ── SUPPORT CENTER ─────────────────────────────────────────────────────
       case 'support': return (
         <div>
           <div className="page-header">
@@ -5298,6 +4887,7 @@ export default function AdminPanel() {
                     <div style={{ display: 'flex', gap: '4px' }}><Chip label={ticket.status} /><Chip label={ticket.priority} /></div>
                   </div>
                   <div style={{ fontWeight: 600, fontSize: '13px', marginBottom: '4px' }}>{ticket.subject}</div>
+                  {ticket.sla && <div style={{ marginBottom: '4px', fontSize: '11px', fontWeight: 700, color: ticket.sla.state === 'overdue' || ticket.sla.state === 'breached' ? '#a83232' : ticket.sla.state === 'met' ? '#267044' : '#64748b' }}>First response SLA: {ticket.sla.state} · {ticket.sla.targetHours}h target</div>}
                   <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{ticket.category} · {ticketSource(ticket)} · {formatDate(ticket.createdAt)}</div>
                 </div>
               ))}
@@ -5474,69 +5064,14 @@ export default function AdminPanel() {
       );
 
       case 'settings': return (
-        <div>
-          <div style={{ marginBottom: '20px' }}>
-            <h2 style={{ fontSize: '20px', fontWeight: 800, margin: '0 0 4px 0', color: 'var(--text-primary)' }}>Platform Settings</h2>
-            <p style={{ fontSize: '13px', color: 'var(--text-secondary)', margin: 0 }}>
-              Numbers the product used to hardcode. Only a super admin can change them, and every change is audited.
-            </p>
-          </div>
-
-          {settingsLoading && <div style={{ padding: '20px', color: 'var(--text-secondary)' }}>Loading...</div>}
-
-          {!settingsLoading && platformSettings.length === 0 && (
-            <div style={{ padding: '32px', textAlign: 'center', color: 'var(--text-secondary)', border: '1px dashed var(--border-glass)', borderRadius: '12px' }}>
-              No settings found. Run migration 2026-11-02d, which creates the table and its seed values.
-            </div>
-          )}
-
-          {['finance', 'vetting', 'interviews', 'notifications', 'general'].map(category => {
-            const inCategory = platformSettings.filter(s => s.category === category);
-            if (inCategory.length === 0) return null;
-            return (
-              <div key={category} style={{ marginBottom: '24px' }}>
-                <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '8px' }}>
-                  {category}
-                </div>
-                {inCategory.map(setting => (
-                  <div key={setting.key} style={{ border: '1px solid var(--border-glass)', borderRadius: '10px', padding: '14px', marginBottom: '8px' }}>
-                    <div style={{ display: 'flex', gap: '16px', alignItems: 'flex-start' }}>
-                      <div style={{ flex: 1 }}>
-                        <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)', fontFamily: 'monospace' }}>{setting.key}</div>
-                        <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '4px' }}>{setting.description}</div>
-                        {setting.updatedBy && (
-                          <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '6px' }}>
-                            Last changed by {setting.updatedBy}{setting.updatedAt ? ` on ${new Date(setting.updatedAt).toLocaleDateString()}` : ''}
-                          </div>
-                        )}
-                      </div>
-                      <div style={{ width: '260px' }}>
-                        <input
-                          type="text"
-                          defaultValue={JSON.stringify(setting.value)}
-                          onBlur={e => {
-                            if (e.target.value !== JSON.stringify(setting.value)) {
-                              saveSetting(setting.key, e.target.value);
-                            }
-                          }}
-                          disabled={!can('settings.manage')}
-                          className="form-input"
-                          style={{ width: '100%', fontSize: '12px', fontFamily: 'monospace' }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            );
-          })}
-
-          {!can('settings.manage') && platformSettings.length > 0 && (
-            <p style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-              Read only: changing a platform setting needs a super admin.
-            </p>
-          )}
-        </div>
+        <SettingsCentre
+          settings={platformSettings}
+          loading={settingsLoading}
+          loadError={settingsLoadError}
+          canManage={can('settings.manage')}
+          onSave={saveSetting}
+          onNavigate={tab => setActiveTab(tab as AdminTab)}
+        />
       );
 
       case 'users': return (
@@ -6511,7 +6046,25 @@ export default function AdminPanel() {
     setIsAuthenticated(false);
   };
 
-  const SidebarContent = () => (
+  /*
+   * An element, not a component.
+   *
+   * This was `const SidebarContent = () => (<AdminSidebar ... />)`, declared
+   * inside the render body. That makes a NEW component type on every render
+   * of this page, and React compares types by identity: a different type in
+   * the same position is not a re-render, it is an unmount and a fresh
+   * mount. So the whole sidebar was torn down and rebuilt whenever anything
+   * on this page re-rendered — including every background data poll.
+   *
+   * Each rebuild ran AdminSidebar's state from its defaults: `compact`
+   * starts false, so the rail sprang back to the full sidebar, then the
+   * effect read localStorage and put it back. That is the flicker on every
+   * refresh, and the reason a collapsed sidebar would not stay collapsed.
+   *
+   * Holding the JSX in a variable keeps the type stable, so React
+   * reconciles AdminSidebar in place and its state survives.
+   */
+  const sidebarContent = (
     <AdminSidebar
       activeTab={activeTab}
       onSelect={(key: string) => { setActiveTab(key as AdminTab); setMobileSidebarOpen(false); }}
@@ -6569,8 +6122,6 @@ export default function AdminPanel() {
 
   return (
     <div className="app-shell admin-dashboard-shell">
-      {isRefreshingResourceData && hasLoadedResourceData && !dataLoadError && <div role="status" style={{ margin: '8px 18px', color: '#64748B', fontSize: 12 }}>Refreshing workspace data… Current records remain available.</div>}
-      {dataLoadError && hasLoadedResourceData && <div role="status" style={{ margin: '10px 18px', padding: '9px 12px', border: '1px solid #EBCB8A', borderRadius: 8, background: '#FFFAED', color: '#75551A', fontSize: 13 }}>Refresh failed: {dataLoadError} Existing records remain visible. <button type="button" onClick={() => void syncFromDb()} style={{ marginLeft: 6, border: 0, background: 'transparent', color: '#174FB8', fontWeight: 700, cursor: 'pointer' }}>Retry</button></div>}
       <Head>
         <title>Kongila Admin — Dashboard</title>
         <meta name="description" content="Full admin powerhouse managing Kongila and Remotan — vetting, matching, contracts, compliance, support, and payroll." />
@@ -6591,14 +6142,14 @@ export default function AdminPanel() {
       {mobileSidebarOpen && (
         <div className="mobile-sidebar-overlay" style={{ display: 'block' }} onClick={() => setMobileSidebarOpen(false)}>
           <div className="mobile-sidebar-drawer open" onClick={e => e.stopPropagation()} style={{ padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <SidebarContent />
+            {sidebarContent}
           </div>
         </div>
       )}
 
       {/* Desktop Sidebar */}
       <div className="sidebar">
-        <SidebarContent />
+        {sidebarContent}
       </div>
 
       {pendingRejection && (
@@ -6751,7 +6302,16 @@ export default function AdminPanel() {
       )}
 
       {/* Main Content */}
-      <div className="main-content" style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+      {/*
+        The content column.
+        
+        globals.css gives .main-content 40px/48px of padding, which inset the
+        top bar and put the page background around it — which is what made a
+        utility strip read as a large white card floating above every screen.
+        The padding moves to the scrolling area below, so the bar sits flush
+        in the frame and the pages keep their breathing room.
+      */}
+      <div className="main-content" style={{ display: 'flex', flexDirection: 'column', minHeight: 0, padding: 0 }}>
         {/*
           There was no desktop top bar at all — the only header in the portal
           was the mobile one with a logo and a hamburger. On a laptop there
@@ -6771,9 +6331,54 @@ export default function AdminPanel() {
           refreshing={isRefreshingResourceData}
           lastUpdated={lastSyncedAt}
         />
-        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+
+        {/*
+          These two banners used to be direct children of `.app-shell`.
+          That element is `display: flex` with a row direction, so each
+          banner became a flex ITEM sitting in the row beside the sidebar
+          and the content — not a strip above them.
+
+          While a background refresh was running, "Refreshing workspace
+          data…" therefore took about 330px of the row's width and squeezed
+          the workspace into what was left; when the refresh finished the
+          banner went away and the page snapped back. That is the screen
+          halving on refresh and filling out again once it completed. The
+          right-hand edge never moved, because only the left edge of the
+          content was being pushed.
+
+          They belong in the content column, under the top bar, where they
+          stack rather than compete for width.
+        */}
+        {isRefreshingResourceData && hasLoadedResourceData && !dataLoadError && <div role="status" style={{ margin: '12px 32px 0', color: '#64748B', fontSize: 12 }}>Refreshing workspace data… Current records remain available.</div>}
+        {dataLoadError && hasLoadedResourceData && <div role="status" style={{ margin: '12px 32px 0', padding: '9px 12px', border: '1px solid #EBCB8A', borderRadius: 8, background: '#FFFAED', color: '#75551A', fontSize: 13 }}>Refresh failed: {dataLoadError} Existing records remain visible. <button type="button" onClick={() => void syncFromDb()} style={{ marginLeft: 6, border: 0, background: 'transparent', color: '#174FB8', fontWeight: 700, cursor: 'pointer' }}>Retry</button></div>}
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '26px 32px 52px' }}>
           {renderTab()}
         </div>
+
+        {/*
+          The assessment builder, outside the tab switch.
+
+          It used to be rendered inside `case 'assessments'`, which meant it
+          could only ever appear while that tab was the active one. The same
+          mistake is what made the vetting stage's "Mark this submission"
+          button do nothing: it set the state for a modal that was only
+          rendered on another tab, so the operator clicked and nothing
+          happened. Marking now happens inline in the vetting record and this
+          one lives out here.
+        */}
+        {showAssessmentModal && (
+          <AssessmentWizard
+            globalCategories={assessmentCategories}
+            globalQuestions={assessmentQuestions}
+            initialAssessment={assessmentToEdit}
+            onClose={() => { setShowAssessmentModal(false); setAssessmentToEdit(null); }}
+            onSuccess={() => {
+              setShowAssessmentModal(false);
+              setAssessmentToEdit(null);
+              void syncFromDb();
+            }}
+          />
+        )}
       </div>
     </div>
   );

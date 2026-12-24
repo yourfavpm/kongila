@@ -3,7 +3,7 @@ import { Interview, TalentProfile } from "@kongila/shared-types";
 import { apiFetch } from "../lib/apiFetch";
 import { interviewInstant, formatForBothParties, formatInstantInZone, viewerTimeZone } from "@kongila/utils";
 import { confirmInApp, promptInApp } from '@kongila/ui';
-import { normalizeInterviewStage, isConfirmedInterview, isOpenInterview } from "@kongila/workflows";
+import { normalizeInterviewStage, isConfirmedInterview, isOpenInterview, isPastInterviewStatus } from "@kongila/workflows";
 import { interviewTrail } from "../lib/interviewTrail";
 
 function interviewStartMs(iv: any): number {
@@ -36,7 +36,7 @@ export default function ClientInterviewsPanel({ currentUser, preferredTimezone, 
   const sortedInterviews = useMemo(() => [...interviews].sort((a, b) => interviewStartMs(a) - interviewStartMs(b)), [interviews]);
   const awaitingClientAnswer = (iv: any) => normalizeInterviewStage(iv.status as string) === 'talent_countered'
     || Boolean(iv?.rescheduleRequested && String(iv?.rescheduleRequestedBy || '') === 'talent' && (iv?.proposedTime || iv?.proposedNewDate));
-  const needsAnswer = sortedInterviews.filter(awaitingClientAnswer);
+  const needsAnswer = sortedInterviews.filter(iv => !isPastInterviewStatus(iv.status as string) && awaitingClientAnswer(iv));
 
   useEffect(() => {
     if (needsAnswer.length > 0 && activeTab === 'upcoming') setActiveTab('action');
@@ -77,6 +77,7 @@ export default function ClientInterviewsPanel({ currentUser, preferredTimezone, 
   };
 
   const handleCancel = async (iv: Interview) => {
+    if (isPastInterviewStatus(iv.status as string)) return;
     if (!await confirmInApp('Are you sure you want to cancel this interview?', 'Cancel interview')) return;
     try {
       const response = await apiFetch('/api/interviews/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ interviewId: iv.id }) });
@@ -91,6 +92,7 @@ export default function ClientInterviewsPanel({ currentUser, preferredTimezone, 
   };
 
   const handleReschedule = async (iv: Interview) => {
+    if (isPastInterviewStatus(iv.status as string)) return;
     if (onReschedule) { onReschedule(iv); return; }
     const reason = await promptInApp('Why do you need to move this interview?', { title: 'Request a new interview time', placeholder: 'Reason (optional)' });
     if (reason === null) return;
@@ -185,6 +187,7 @@ function InterviewRecord({ interview, talents, now, preferredTimezone, isPending
   const startMs = interviewStartMs(interview);
   const trail = interviewTrail(interview.status, 'client', interview);
   const stage = normalizeInterviewStage(interview.status as string);
+  const canModify = !isPast && !isPastInterviewStatus(interview.status as string);
   const zone = preferredTimezone || interview.clientTimezone || interview.scheduledTimezone || viewerTimeZone();
   const timing = whenForClient(interview, preferredTimezone);
   const canRate = !isPast && !isPending && startMs < now.getTime() && isConfirmedInterview(interview.status as string);
@@ -206,10 +209,10 @@ function InterviewRecord({ interview, talents, now, preferredTimezone, isPending
       </button>
       <div className="ci-record-time"><span className="ci-time-icon" aria-hidden="true">◷</span><div><strong>{timing.viewer || 'Time to be confirmed'}</strong>{timing.other && <span>{timing.other}</span>}<small>{interview.durationMinutes ? `${interview.durationMinutes} min` : 'Duration pending'} · {zone}</small></div></div>
       <div className="ci-record-status"><span className={`ci-status-dot ci-status-${statusTone(stage)}`} /><div><strong>{statusLabel}</strong><span>{trail.detail}</span></div></div>
-      <div className="ci-record-actions"><button type="button" className="ci-view-button" onClick={onOpen}>View details</button><details className="ci-actions-menu"><summary aria-label={`More actions for ${name}`} title="More actions">•••</summary><div className="ci-actions-popover">
-        {!isPast && <><button type="button" onClick={onReschedule}>Request a new time</button><button type="button" className="is-danger" onClick={onCancel}>Cancel interview</button></>}
+      <div className="ci-record-actions"><button type="button" className="ci-view-button" onClick={onOpen}>View details</button>{(canModify || talent) && <details className="ci-actions-menu"><summary aria-label={`More actions for ${name}`} title="More actions">•••</summary><div className="ci-actions-popover">
+        {canModify && <><button type="button" onClick={onReschedule}>Request a new time</button><button type="button" className="is-danger" onClick={onCancel}>Cancel interview</button></>}
         {talent && <button type="button" onClick={onOpen}>Candidate details</button>}
-      </div></details></div>
+      </div></details>}</div>
     </div>
     {needsAnswer && proposed && <div className="ci-counter-card"><div className="ci-counter-copy"><span className="ci-counter-eyebrow">{wasConfirmed ? 'CANDIDATE REQUESTED A CHANGE' : 'CANDIDATE PROPOSED A TIME'}</span><strong>{formatInstantInZone(proposed, proposedZone)}</strong>{currentWhen && <small>Current time: {currentWhen}</small>}{(interview as any).rescheduleReason && <p>“{(interview as any).rescheduleReason}”</p>}</div><div className="ci-counter-actions"><button type="button" className="ci-button-secondary" disabled={busy} onClick={onDeclineCounter}>Suggest another time</button><button type="button" className="ci-button-primary" disabled={busy} onClick={onAcceptCounter}>{busy ? 'Saving…' : 'Accept this time'}</button></div><p className="ci-counter-note">If you decline, Kongila will coordinate another option. An already confirmed time stays in place until a change is agreed.</p></div>}
     {!isPast && proposedSlots.length > 1 && !isConfirmedInterview(interview.status as string) && <div className="ci-proposed-slots"><span>YOUR PREFERRED TIMES</span>{proposedSlots.map((slot, i) => <span className={i === 0 ? 'is-first' : ''} key={slot}>{formatInstantInZone(slot, proposedZone)}{i === 0 ? ' · first choice' : ''}</span>)}</div>}
@@ -246,6 +249,7 @@ function InterviewDetails({ interview, talent, preferredTimezone, onClose, onCan
   const instant = interviewInstant(interview);
   const name = interview.talentName || 'Candidate';
   const initials = name.split(/\s+/).map(part => part[0]).slice(0, 2).join('').toUpperCase();
+  const canModify = !isPastInterviewStatus(interview.status as string);
   return <div className="ci-modal-backdrop" role="presentation" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}><section className="ci-details-modal" role="dialog" aria-modal="true" aria-labelledby="ci-detail-title">
     <button className="ci-dialog-close" type="button" onClick={onClose} aria-label="Close interview details">×</button>
     <div className="ci-modal-kicker">INTERVIEW DETAILS</div>
@@ -254,6 +258,6 @@ function InterviewDetails({ interview, talent, preferredTimezone, onClose, onCan
     {interview.notes && <div className="ci-detail-notes"><span>NOTES</span><p>{interview.notes}</p></div>}
     {interview.meetingLink && <a className="ci-join-button ci-detail-join" href={interview.meetingLink} target="_blank" rel="noreferrer">Open joining details ↗</a>}
     <div className="ci-detail-timeline"><h3>Request status</h3><div className="ci-detail-timeline-row"><span className={`ci-status-dot ci-status-${statusTone(normalizeInterviewStage(interview.status as string))}`}/><div><strong>{trail.label || 'Current status'}</strong><p>{trail.detail}</p></div></div><small>Request created {interview.createdAt ? new Date(interview.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '—'}</small></div>
-    <div className="ci-modal-actions"><button className="ci-button-secondary" type="button" onClick={onClose}>Close</button>{isOpenInterview(interview.status as string) || isConfirmedInterview(interview.status as string) ? <><button className="ci-button-secondary" type="button" onClick={onReschedule}>Request new time</button><button className="ci-button-danger" type="button" onClick={onCancel}>Cancel interview</button></> : null}</div>
+    <div className="ci-modal-actions"><button className="ci-button-secondary" type="button" onClick={onClose}>Close</button>{canModify && (isOpenInterview(interview.status as string) || normalizeInterviewStage(interview.status as string) === 'confirmed') ? <><button className="ci-button-secondary" type="button" onClick={onReschedule}>Request new time</button><button className="ci-button-danger" type="button" onClick={onCancel}>Cancel interview</button></> : null}</div>
   </section></div>;
 }

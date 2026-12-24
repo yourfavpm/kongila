@@ -277,6 +277,17 @@ test('Completed is stored with the capital the check constraint expects', () => 
   assert.equal(interviewStageToDb('sent_to_talent'), 'sent_to_talent');
 });
 
+test('attendance and evaluation are separate lifecycle steps', () => {
+  assert.equal(interviewTransition('confirmed', 'complete'), 'held');
+  assert.equal(interviewTransition('confirmed', 'record_no_show'), 'no_show');
+  assert.equal(interviewTransition('held', 'finalize_evaluation'), 'completed');
+  assert.equal(interviewTransition('sent_to_talent', 'complete'), null);
+  assert.equal(isPastInterviewStatus('Held'), true);
+  assert.equal(isPastInterviewStatus('no_show'), true);
+  assert.equal(isConfirmedInterview('Held'), false);
+  assert.equal(describeInterviewStage('held').waitingOn, 'admin');
+});
+
 
 test('operations cannot answer a time the client has not seen', () => {
   // The time on the table came from the candidate and is sitting with the

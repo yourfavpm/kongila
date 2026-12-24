@@ -365,3 +365,22 @@ export * from './hiringRequests';
 // top bar. Adds no destination and removes none; adminNav.test.ts asserts
 // that against the keys from before the regroup.
 export * from './adminNav';
+
+// ─── The interview board ────────────────────────────────────────────────────
+//
+// Lanes, the attention queue, the one action for each state, and what a
+// joining room does and does not tell you. Covered by interviewBoard.test.ts.
+export * from './interviewBoard.ts';
+
+// ─── Skill assessments ──────────────────────────────────────────────────────
+//
+// What stops an assessment publishing, where each status can move to, and
+// what happens to an edit once candidates have sat it. The admin API used to
+// hold two drifting copies of these rules inline. Covered by
+// assessmentLifecycle.test.ts.
+export * from './assessmentLifecycle.ts';
+
+// The reusable question bank: where a question is used, whether an edit is
+// safe, and the snapshot a result carries so a score stays readable after
+// the shared bank moves on. Covered by questionBank.test.ts.
+export * from './questionBank.ts';

@@ -64,6 +64,14 @@ test('interview limits stay sane', () => {
   assert.ok(validateSetting('interview_default_duration_minutes', 5));
 });
 
+test('support targets and registration feature flags are validated', () => {
+  assert.equal(validateSetting('support_sla_hours', { High: 4, Medium: 24, Low: 48 }), null);
+  assert.ok(validateSetting('support_sla_hours', { High: 0, Medium: 24, Low: 48 }));
+  assert.equal(validateSetting('feature_flags', { talent_registration: false, client_registration: true }), null);
+  assert.ok(validateSetting('feature_flags', { talent_registration: false, client_registration: 'yes' }));
+  assert.ok(validateSetting('feature_flags', { talent_registration: true, client_registration: true, payroll: false }));
+});
+
 test('an unknown key is not blocked by validation', () => {
   // The table is meant to take a new toggle without a migration, so an
   // unrecognised key passes rather than being refused.

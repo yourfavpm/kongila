@@ -19,6 +19,7 @@
 import { getSupabaseClient } from './index';
 import type { RequestActor as Actor } from './scope';
 import { recordAudit } from './audit';
+import { getSetting } from './settingsService';
 import { notifyUsers, talentPortalUrl, clientPortalUrl, adminPortalUrl } from './notify';
 import { coerceRequestStatus, matchingProgressStatus, normalizeRequestStatus } from '@kongila/workflows';
 import { requestTitle } from '@kongila/shared-types';
@@ -40,6 +41,7 @@ export interface ProposedCandidate {
   talentId: string;
   score?: number | null;
   breakdown?: unknown;
+  overrideReason?: string | null;
 }
 
 const MAX_CANDIDATES = 25;
@@ -91,13 +93,30 @@ export async function submitCandidates(
   // straight into matches and show up in the client portal as a blank card.
   const talentIds = Array.from(new Set(candidates.map(c => String(c.talentId))));
   const { data: profiles, error: profilesError } = await supabase
-    .from('talent_profiles').select('id').in('id', talentIds);
+    .from('talent_profiles').select('id, grade, vetting_status').in('id', talentIds);
   if (profilesError) return fail(500, `Candidates could not be verified: ${profilesError.message}`);
 
   const known = new Set((profiles || []).map((p: any) => String(p.id)));
   const missing = talentIds.filter(id => !known.has(id));
   if (missing.length > 0) {
     return fail(422, `Not a candidate: ${missing.join(', ')}.`);
+  }
+
+  const notVetted = (profiles || []).filter((profile: any) =>
+    !['vetted', 'matched', 'deployed'].includes(String(profile.vetting_status || '').toLowerCase())
+  );
+  if (notVetted.length > 0) {
+    return fail(422, 'Only talent who have passed vetting can be submitted to a client.');
+  }
+
+  const gradeBDeployable = await getSetting<boolean>('grade_b_deployable', false);
+  const gradeBWithoutReason = (profiles || []).filter((profile: any) => String(profile.grade || '').toUpperCase() === 'B')
+    .filter((profile: any) => {
+      const candidate = candidates.find(c => String(c.talentId) === String(profile.id));
+      return !gradeBDeployable && !String(candidate?.overrideReason || '').trim();
+    });
+  if (gradeBWithoutReason.length > 0) {
+    return fail(422, 'Grade B candidates need a recorded override reason while automatic Grade B deployment is disabled.');
   }
 
   const warnings: string[] = [];
@@ -128,7 +147,9 @@ export async function submitCandidates(
       talent_id: talentId,
       status: 'proposed',
       score: Number.isFinite(score) ? Math.round(score) : 0,
-      breakdown: candidate.breakdown ?? null,
+      breakdown: candidate.overrideReason
+        ? { ...(candidate.breakdown && typeof candidate.breakdown === 'object' && !Array.isArray(candidate.breakdown) ? candidate.breakdown as Record<string, unknown> : {}), gradeOverrideReason: String(candidate.overrideReason).trim() }
+        : candidate.breakdown ?? null,
       created_at: new Date().toISOString()
     };
   });
@@ -166,7 +187,7 @@ export async function submitCandidates(
 
   await recordAudit(actor, {
     action: 'Submit Candidates',
-    details: `Submitted ${matchRows.length} candidate(s) for request ${requestId}.`,
+    details: `Submitted ${matchRows.length} candidate(s) for request ${requestId}.${candidates.some(candidate => candidate.overrideReason) ? ` Grade B override reason(s): ${candidates.filter(candidate => candidate.overrideReason).map(candidate => `${candidate.talentId}: ${String(candidate.overrideReason).trim()}`).join('; ')}` : ''}`,
     entityType: 'talent_request',
     entityId: String(row.id)
   });

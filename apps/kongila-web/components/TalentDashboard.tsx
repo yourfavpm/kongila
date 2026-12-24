@@ -22,7 +22,7 @@ function whenForTalent(interview: any, fallbackZone?: string | null) {
   return formatForBothParties(iso, talentZone, clientZone, "client's time");
 }
 import type { Interview, Contract } from '@kongila/shared-types';
-import { isPastInterviewStatus, isUpcomingInterviewStatus, interviewForMatch, resolveInterview } from '@kongila/workflows';
+import { isPastInterviewStatus, isUpcomingInterviewStatus, interviewForMatch, resolveInterview, describeInterviewStage, normalizeInterviewStage } from '@kongila/workflows';
 import {
   calculateCompositeVettingGrade,
   vettingScoreState,
@@ -667,7 +667,9 @@ const ProfileSection = ({
         id: interview?.id || `vetting-int-${stage.stageIndex}`,
         interviewId: interview?.id || stage.interviewId,
         title: stage.stageName === 'Behavioural Interview' ? 'Live Interview' : stage.stageName,
-        status: rescheduleRequested ? 'Reschedule Requested' : 'Interview Scheduled',
+        status: interview && isPastInterviewStatus(interview.status)
+          ? interview.status
+          : rescheduleRequested ? 'Reschedule Requested' : 'Interview Scheduled',
         requestedDate: date,
         requestedTime: time,
         meetingLink: interview?.meetingLink || stage.meetingLink,
@@ -688,7 +690,9 @@ const ProfileSection = ({
         requestedDate: interview.date || interview.scheduledTime?.slice?.(0, 10) || match.requestedDate,
         requestedTime: interview.time || match.requestedTime,
         meetingLink: interview.meetingLink || match.meetingLink,
-        status: interview.rescheduleRequested ? 'Reschedule Requested' : 'Interview Scheduled'
+        status: isPastInterviewStatus(interview.status)
+          ? interview.status
+          : interview.rescheduleRequested ? 'Reschedule Requested' : 'Interview Scheduled'
       };
     })
     .filter((match: any) => Boolean(match.requestedDate));
@@ -1108,7 +1112,7 @@ const ProfileSection = ({
                 ) : (
                   <span style={{ color: '#6B7A99', fontSize: '12px' }}>Link will be provided soon</span>
                 )}
-                {!activeStageRescheduleRequested ? (
+                {!isPastInterviewStatus(activeStageInterview?.status || activeVettingStage.status || '') && !activeStageRescheduleRequested ? (
                   <button onClick={() => onRequestReschedule?.({ isVetting: true, stageIndex: activeStageIndex, ...activeVettingStage, ...(activeStageInterview || {}), interviewId: activeStageInterview?.id || activeVettingStage.interviewId })} style={{ padding: '10px 16px', background: '#EEF2FF', color: '#0047CC', border: 'none', borderRadius: '8px', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}>
                     Request Reschedule
                   </button>
@@ -1316,7 +1320,7 @@ const ProfileSection = ({
                     {match.meetingLink && match.status !== 'Reschedule Requested' && (
                       <a href={match.meetingLink} target="_blank" rel="noreferrer" style={{ padding: '6px 12px', background: '#0047CC', color: '#fff', borderRadius: '6px', fontSize: '11px', fontWeight: 700, textDecoration: 'none' }}>Join Call</a>
                     )}
-                    {match.status !== 'Reschedule Requested' && onRequestReschedule && (
+                    {!isPastInterviewStatus(match.status) && match.status !== 'Reschedule Requested' && onRequestReschedule && (
                       <button onClick={() => onRequestReschedule(match)} style={{ padding: '6px 12px', background: '#EEF2FF', color: '#0047CC', border: 'none', borderRadius: '6px', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}>Request Reschedule</button>
                     )}
                   </div>
@@ -1512,6 +1516,9 @@ const InterviewsSection = ({ scheduledInterviews, profile, onRespond, onRequestR
     i.rescheduleRequested || i.status === 'Reschedule Requested'
   );
   const past = interviews.filter((i: any) => isPastInterviewStatus(i.status));
+  const awaitingReply = interviews.filter((i: any) => normalizeInterviewStage(i.status) === 'sent_to_talent');
+  const confirmed = interviews.filter((i: any) => normalizeInterviewStage(i.status) === 'confirmed');
+  const completed = interviews.filter((i: any) => normalizeInterviewStage(i.status) === 'completed');
 
   const handleSaveNotes = (id: string) => {
     // Implement save notes logic
@@ -1533,47 +1540,62 @@ const InterviewsSection = ({ scheduledInterviews, profile, onRespond, onRequestR
     if (!iso) return null;
     const stamp = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
     const start = new Date(iso);
-    const end = new Date(start.getTime() + 60 * 60 * 1000);
+    const durationMinutes = Number(i.durationMinutes || i.duration_minutes) || 60;
+    const end = new Date(start.getTime() + durationMinutes * 60 * 1000);
     return `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent('Interview - ' + (i.title || ''))}` +
       `&dates=${stamp(start)}/${stamp(end)}` +
       `&details=${encodeURIComponent(i.meetingLink ? 'Joining link: ' + i.meetingLink : 'Joining details will follow before the call.')}`;
   };
 
   return (
-    <div style={{ padding: '24px 32px', maxWidth: '1000px', margin: '0 auto', fontFamily: '"Inter", sans-serif' }}>
+    <div style={{ padding: '24px 32px', maxWidth: '1120px', margin: '0 auto', fontFamily: '"Inter", sans-serif' }}>
       <div style={{ marginBottom: '32px' }}>
         <h1 style={{ fontSize: '28px', fontWeight: 900, color: '#1A2340', margin: '0 0 8px 0', letterSpacing: '-0.5px' }}>
           Interviews
         </h1>
         <p style={{ color: '#6B7A99', fontSize: '15px', margin: 0 }}>
-          Manage your upcoming interviews and requested reschedules.
+          Review your interview plans, respond to invitations and find joining details.
         </p>
       </div>
 
-      <div style={{ display: 'flex', gap: '32px', borderBottom: '1px solid #DDE2EC', marginBottom: '24px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px', marginBottom: '24px' }}>
+        {[
+          { label: 'Upcoming', count: confirmed.length, color: '#137A66', hint: 'Confirmed conversations' },
+          { label: 'Needs your reply', count: awaitingReply.length, color: '#A86712', hint: 'Invitations to review' },
+          { label: 'Past', count: past.length, color: '#526178', hint: 'Held and concluded' }
+        ].map(item => <div key={item.label} style={{ background: '#FFFFFF', border: '1px solid #E6E8EE', borderLeft: `3px solid ${item.color}`, borderRadius: '10px', padding: '13px 16px' }}>
+          <div style={{ fontSize: '11px', fontWeight: 800, color: item.color, textTransform: 'uppercase', letterSpacing: '.04em' }}>{item.label}</div>
+          <div style={{ fontSize: '24px', fontWeight: 850, color: '#1A2340', marginTop: '3px' }}>{item.count}</div>
+          <div style={{ fontSize: '11px', color: '#778399' }}>{item.hint}</div>
+        </div>)}
+      </div>
+
+      <div role="tablist" aria-label="Interview views" style={{ display: 'flex', gap: '8px', overflowX: 'auto', borderBottom: '1px solid #DDE2EC', marginBottom: '20px' }}>
         <button 
+          role="tab" aria-selected={activeTab === 'upcoming'}
           onClick={() => setActiveTab('upcoming')}
           style={{ 
             padding: '0 0 12px 0', background: 'none', border: 'none', 
             fontSize: '15px', fontWeight: activeTab === 'upcoming' ? 700 : 500,
             color: activeTab === 'upcoming' ? '#0047CC' : '#6B7A99',
             borderBottom: activeTab === 'upcoming' ? '3px solid #0047CC' : '3px solid transparent',
-            cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px'
+            cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px', whiteSpace: 'nowrap', paddingLeft: '12px', paddingRight: '12px'
           }}
         >
-          Upcoming ({upcoming.length})
+          Upcoming <span style={{ background: activeTab === 'upcoming' ? '#EAF1FF' : '#F0F2F6', borderRadius: '99px', padding: '2px 7px', fontSize: '11px' }}>{upcoming.length}</span>
         </button>
         <button 
+          role="tab" aria-selected={activeTab === 'reschedules'}
           onClick={() => setActiveTab('reschedules')}
           style={{ 
             padding: '0 0 12px 0', background: 'none', border: 'none', 
             fontSize: '15px', fontWeight: activeTab === 'reschedules' ? 700 : 500,
             color: activeTab === 'reschedules' ? '#0047CC' : '#6B7A99',
             borderBottom: activeTab === 'reschedules' ? '3px solid #0047CC' : '3px solid transparent',
-            cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px'
+            cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px', whiteSpace: 'nowrap', paddingLeft: '12px', paddingRight: '12px'
           }}
         >
-          Reschedules Requested
+          Reschedules
           {reschedules.length > 0 && (
             <span style={{ background: '#F59E0B', color: '#fff', fontSize: '11px', padding: '2px 8px', borderRadius: '12px' }}>
               {reschedules.length}
@@ -1581,16 +1603,17 @@ const InterviewsSection = ({ scheduledInterviews, profile, onRespond, onRequestR
           )}
         </button>
         <button 
+          role="tab" aria-selected={activeTab === 'past'}
           onClick={() => setActiveTab('past')}
           style={{ 
             padding: '0 0 12px 0', background: 'none', border: 'none', 
             fontSize: '15px', fontWeight: activeTab === 'past' ? 700 : 500,
             color: activeTab === 'past' ? '#0047CC' : '#6B7A99',
             borderBottom: activeTab === 'past' ? '3px solid #0047CC' : '3px solid transparent',
-            cursor: 'pointer'
+            cursor: 'pointer', whiteSpace: 'nowrap', paddingLeft: '12px', paddingRight: '12px'
           }}
         >
-          Past
+          Past <span style={{ background: activeTab === 'past' ? '#EAF1FF' : '#F0F2F6', borderRadius: '99px', padding: '2px 7px', fontSize: '11px' }}>{past.length}</span>
         </button>
       </div>
 
@@ -1642,11 +1665,15 @@ const InterviewsSection = ({ scheduledInterviews, profile, onRespond, onRequestR
               No upcoming interviews.
             </Card>
           ) : upcoming.map(i => (
-            <Card key={i.id} style={{ padding: '24px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
-                <div>
-                  <div style={{ fontSize: '18px', fontWeight: 800, color: '#1A2340', marginBottom: '4px' }}>
+            <Card key={i.id} style={{ padding: '18px 20px', border: '1px solid #E3E7ED', borderRadius: '13px', boxShadow: '0 3px 12px rgba(25,40,65,.035)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px' }}>
+                <div style={{ flex: '1 1 270px', minWidth: 0 }}>
+                  <div style={{ fontSize: '17px', fontWeight: 800, color: '#172741', marginBottom: '4px', letterSpacing: '-.02em' }}>
                     {i.title}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' }}>
+                    {i.clientName && <span style={{ fontSize: '12px', color: '#6B7A99' }}>{i.clientName}</span>}
+                    <span style={{ fontSize: '11px', fontWeight: 750, padding: '4px 8px', borderRadius: '999px', background: normalizeInterviewStage(i.status) === 'confirmed' ? '#E6F5F0' : '#FFF3DC', color: normalizeInterviewStage(i.status) === 'confirmed' ? '#137A66' : '#95610F' }}>{describeInterviewStage(i.status).label}</span>
                   </div>
                   <div style={{ fontSize: '14px', color: '#6B7A99', display: 'flex', gap: '16px' }}>
                     <span>🕒 {whenForTalent(i, profile?.settings?.preferences?.timezone || profile?.timezone).viewer}</span>
@@ -1657,7 +1684,7 @@ const InterviewsSection = ({ scheduledInterviews, profile, onRespond, onRequestR
                     </div>
                   )}
                 </div>
-                <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+                <div style={{ display: 'flex', gap: '7px', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', maxWidth: '430px' }}>
                   {/* A candidate could not accept or decline an interview at
                       all. The client flow wrote Scheduled straight away, so
                       the first they heard was a confirmation of a call they
@@ -1671,12 +1698,12 @@ const InterviewsSection = ({ scheduledInterviews, profile, onRespond, onRequestR
                   {['Proposed', 'sent_to_talent', 'pending_confirmation'].includes(String(i.status)) && onRespond && (
                     <>
                       <button onClick={() => onRespond(i.id, true)} style={{
-                        padding: '10px 16px', background: '#10B981', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 700, cursor: 'pointer'
+                        padding: '8px 12px', background: '#16846B', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 750, cursor: 'pointer', fontSize: '12px'
                       }}>
                         Accept
                       </button>
                       <button onClick={() => onRespond(i.id, false)} style={{
-                        padding: '10px 16px', background: 'transparent', color: '#DC2626', border: '1px solid #DC2626', borderRadius: '8px', fontWeight: 700, cursor: 'pointer'
+                        padding: '8px 12px', background: '#FFF', color: '#A84242', border: '1px solid #E6C8C8', borderRadius: '8px', fontWeight: 700, cursor: 'pointer', fontSize: '12px'
                       }}>
                         Decline
                       </button>
@@ -1692,18 +1719,18 @@ const InterviewsSection = ({ scheduledInterviews, profile, onRespond, onRequestR
                       Your time is with the client
                     </span>
                   )}
-                  {i.meetingLink ? (
+                  {i.meetingLink && normalizeInterviewStage(i.status) === 'confirmed' ? (
                     <a href={i.meetingLink} target="_blank" rel="noopener noreferrer" style={{
-                      padding: '10px 16px', background: '#0047CC', color: '#fff', textDecoration: 'none', borderRadius: '8px', fontWeight: 700, display: 'inline-block'
+                      padding: '9px 13px', background: '#315FC1', color: '#fff', textDecoration: 'none', borderRadius: '8px', fontWeight: 750, display: 'inline-block', fontSize: '12px'
                     }}>
                       Join Video Call
                     </a>
                   ) : (
                     <span style={{ color: '#6B7A99', fontSize: '13px' }}>Link will be provided soon</span>
                   )}
-                  {onRequestReschedule && String(i.status) !== 'talent_countered' && (
+                  {onRequestReschedule && !isPastInterviewStatus(i.status) && String(i.status) !== 'talent_countered' && (
                     <button onClick={() => onRequestReschedule(i)} style={{
-                      padding: '10px 16px', background: '#F5F7FA', color: '#0047CC', border: 'none', borderRadius: '8px', fontWeight: 700, cursor: 'pointer'
+                      padding: '8px 11px', background: '#EEF3FC', color: '#31538F', border: '1px solid #DFE8F7', borderRadius: '8px', fontWeight: 700, cursor: 'pointer', fontSize: '11px'
                     }}>
                       {/* Before anyone has agreed a time there is nothing to
                           reschedule. Proposing another time is what the
@@ -1714,9 +1741,9 @@ const InterviewsSection = ({ scheduledInterviews, profile, onRespond, onRequestR
                         : 'Request Reschedule'}
                     </button>
                   )}
-                  {generateGoogleCalendarLink(i) && (
+                  {normalizeInterviewStage(i.status) === 'confirmed' && generateGoogleCalendarLink(i) && (
                     <a href={generateGoogleCalendarLink(i) as string} target="_blank" rel="noopener noreferrer" style={{
-                      padding: '10px 16px', background: '#F5F7FA', color: '#1A2340', textDecoration: 'none', borderRadius: '8px', fontWeight: 700, display: 'inline-block'
+                      padding: '8px 11px', background: '#FFF', color: '#40516B', textDecoration: 'none', borderRadius: '8px', border: '1px solid #E1E5EA', fontWeight: 700, display: 'inline-block', fontSize: '11px'
                     }}>
                       Add to Calendar
                     </a>
@@ -4043,6 +4070,27 @@ const ComplianceSection = ({ profile, allDocuments = [], onUpdateProfile, onUpda
       setServerComplianceDocs(prev => (prev || []).map((doc: any) => String(doc.id) === String(docId)
         ? { ...doc, isSigned: true, signedAt: new Date().toISOString() }
         : doc));
+      // Keep offer prompts in sync immediately. Those sections derive their
+      // pending list from the profile snapshot, while the authoritative
+      // signature is stored separately in document_signatures.
+      const signedDocument = mergedComplianceDocs.find((doc: any) => String(doc.id) === String(docId));
+      if (signedDocument && onUpdateProfile) {
+        const signedAt = new Date().toISOString();
+        const existingDocuments = (profile?.documents || []).filter((doc: any) =>
+          String(doc.templateId || '') !== String(docId) && String(doc.name || '') !== String(signedDocument.name || '')
+        );
+        onUpdateProfile({
+          ...profile,
+          documents: [...existingDocuments, {
+            id: `signed_${docId}`,
+            templateId: docId,
+            name: signedDocument.name,
+            type: signedDocument.type,
+            status: 'signed',
+            signedAt
+          }]
+        });
+      }
       setSigModalDoc(null);
       setTypedSig('');
       showToast('Signed. Your compliance record has been updated.', 'success');
@@ -7915,7 +7963,7 @@ const VettingProgressSection = ({ profile, interviews = [], talentSkillAssessmen
                       </div>
                       <div style={{display:'flex',gap:'10px'}}>
                         {interview.meetingLink&&<a href={interview.meetingLink} target="_blank" rel="noopener noreferrer" style={{display:'inline-block',background:'#8B5CF6',color:'#fff',textDecoration:'none',padding:'8px 16px',borderRadius:'8px',fontSize:'12px',fontWeight:700}}>Join Meeting →</a>}
-                        {!(interview.rescheduleRequested || sr.rescheduleRequested) ? (
+                        {!isPastInterviewStatus(interview.status || sr.status || '') && !(interview.rescheduleRequested || sr.rescheduleRequested) ? (
                           <button onClick={() => onRequestReschedule?.({ isVetting: true, stageIndex: idx, ...sr, ...interview })} style={{background:'#F1F5F9',color:'#475569',border:'none',padding:'8px 16px',borderRadius:'8px',fontSize:'12px',fontWeight:700,cursor:'pointer'}}>Request Reschedule</button>
                         ) : (
                           <span style={{ padding: '8px 12px', background: '#FEF3C7', color: '#D97706', borderRadius: '8px', fontSize: '11px', fontWeight: 800 }}>Reschedule Requested</span>

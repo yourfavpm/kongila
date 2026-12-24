@@ -22,6 +22,13 @@ test('the weights add up to exactly 1', () => {
   assert.equal(Math.round(total * 1000) / 1000, 1);
 });
 
+test('configured thresholds change future grades without changing historical defaults', () => {
+  assert.equal(gradeForScore(80), 'A');
+  assert.equal(gradeForScore(80, { 'A+': 90, A: 80, B: 60 }), 'A');
+  assert.equal(gradeForScore(79, { 'A+': 90, A: 80, B: 60 }), 'B');
+  assert.equal(vettingScoreState({ technical: 100, behavioral: 100, personality: 100, remoteReadiness: 100, workSimulation: 100 }, { 'A+': 101, A: 80, B: 60 }).grade, 'A');
+});
+
 test('every weighted dimension has a vetting stage that produces it', () => {
   // This is the guard on the open scope question. Adding communication or
   // experience to COMPOSITE_WEIGHTS before a stage produces a score for them

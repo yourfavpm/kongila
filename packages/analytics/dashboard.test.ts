@@ -321,3 +321,121 @@ test('a reader function works as well as a field name', () => {
   );
   assert.equal(series.reduce((total, point) => total + point.count, 0), 1);
 });
+
+// ─── The headline band, and the activity feed ───────────────────────────────
+
+import {
+  HEADLINE_KEYS, headlineKpis, secondaryGroups,
+  activityKind, ACTIVITY_KINDS, filterActivity, activityCounts
+} from './dashboard.ts';
+
+const populated = () => ({
+  talents: [
+    { id: 't1', vettingStatus: 'Applied', createdAt: '2026-12-20T10:00:00Z' },
+    { id: 't2', vettingStatus: 'Vetted', createdAt: '2026-12-18T10:00:00Z' }
+  ],
+  organizations: [{ id: 'c1', name: 'One', createdAt: '2026-12-01T10:00:00Z' }],
+  requests: [{ id: 'r1', status: 'New Request', createdAt: '2026-12-19T10:00:00Z' }],
+  interviews: [{ id: 'i1', status: 'confirmed', scheduledTime: '2027-01-05T10:00:00Z' }],
+  offers: [{ id: 'o1', status: 'pending_admin_review', createdAt: '2026-12-20T10:00:00Z' }],
+  contracts: [{ id: 'k1', status: 'Active', createdAt: '2026-12-10T10:00:00Z' }],
+  supportTickets: [], matches: [], assessmentResults: [], invoices: []
+});
+
+test('every headline key is one kpiGroups actually produces', () => {
+  // The band is picked by key. A renamed key would empty it silently, and
+  // an empty headline looks like a platform with nothing in it.
+  const groups = kpiGroups(populated() as any, 'all');
+  const produced = new Set(groups.flatMap(g => g.kpis.map(k => k.key)));
+  const missing = HEADLINE_KEYS.filter(key => !produced.has(key));
+  assert.deepEqual(missing, [], `headline keys with no KPI behind them: ${missing.join(', ')}`);
+});
+
+test('the headline reads its figures from the groups, so the two cannot disagree', () => {
+  const groups = kpiGroups(populated() as any, 'all');
+  const headline = headlineKpis(groups);
+  assert.equal(headline.length, HEADLINE_KEYS.length);
+  for (const kpi of headline) {
+    const original = groups.flatMap(g => g.kpis).find(k => k.key === kpi.key);
+    assert.equal(kpi.value, original?.value, `${kpi.key} differs from its group`);
+  }
+});
+
+test('a figure in the headline is not repeated in the sections below it', () => {
+  const groups = kpiGroups(populated() as any, 'all');
+  const below = secondaryGroups(groups).flatMap(g => g.kpis.map(k => k.key));
+  for (const key of HEADLINE_KEYS) assert.ok(!below.includes(key), `${key} shown twice`);
+});
+
+test('a group emptied by the headline disappears rather than leaving a heading', () => {
+  const groups = [{ id: 'g', label: 'G', kpis: [{ key: 'requests-open', label: 'x', value: 1 }] }];
+  assert.deepEqual(secondaryGroups(groups as any), []);
+});
+
+test('activity is classified from entityType first', () => {
+  assert.equal(activityKind({ entityType: 'interview', action: 'Anything' }), 'interview');
+  assert.equal(activityKind({ entity_type: 'offer' }), 'offer');
+  assert.equal(activityKind({ entityType: 'organization' }), 'client');
+});
+
+test('entries written before entityType existed fall back to their words', () => {
+  assert.equal(activityKind({ action: 'Stage Decision: Application Screening' }), 'talent');
+  assert.equal(activityKind({ action: 'Submit Candidates' }), 'hiring');
+  assert.equal(activityKind({ action: 'Raise Support Ticket' }), 'other');
+});
+
+test('an entry nothing recognises is Other, not quietly filed under the first kind', () => {
+  assert.equal(activityKind({ action: 'Something nobody wrote a rule for' }), 'other');
+  assert.equal(activityKind({}), 'other');
+});
+
+test('every kind the classifier can return has a chip to filter by', () => {
+  // Otherwise entries exist that no filter can reach.
+  const chips = new Set(ACTIVITY_KINDS.map(k => k.key));
+  const samples = [
+    { entityType: 'talent' }, { entityType: 'organization' }, { entityType: 'request' },
+    { entityType: 'interview' }, { entityType: 'offer' }, { entityType: 'contract' },
+    { entityType: 'invoice' }, { entityType: 'user' }, { action: 'unknown' }
+  ];
+  for (const sample of samples) {
+    assert.ok(chips.has(activityKind(sample)), `${activityKind(sample)} has no chip`);
+  }
+});
+
+test('the feed comes back newest first', () => {
+  const rows = [
+    { id: 'a', timestamp: '2026-08-08T10:00:00Z' },
+    { id: 'b', timestamp: '2026-11-11T10:00:00Z' },
+    { id: 'c', timestamp: '2026-11-03T10:00:00Z' }
+  ];
+  assert.deepEqual(filterActivity(rows).map(r => r.id), ['b', 'c', 'a']);
+});
+
+test('an entry with no usable time sorts last, and is dropped by a period filter', () => {
+  const now = new Date('2026-12-22T12:00:00Z');
+  const rows = [{ id: 'dated', timestamp: '2026-12-21T10:00:00Z' }, { id: 'undated' }];
+  assert.deepEqual(filterActivity(rows, {}, now).map(r => r.id), ['dated', 'undated']);
+  // An entry that cannot be placed in time does not belong in a view
+  // defined by time.
+  assert.deepEqual(filterActivity(rows, { period: '7d' }, now).map(r => r.id), ['dated']);
+});
+
+test('the kind filter keeps only that kind', () => {
+  const rows = [{ entityType: 'interview', timestamp: '2026-12-21T10:00:00Z' },
+                { entityType: 'offer', timestamp: '2026-12-21T11:00:00Z' }];
+  assert.equal(filterActivity(rows, { kind: 'offer' }).length, 1);
+  assert.equal(filterActivity(rows, { kind: '' }).length, 2);
+});
+
+test('counts add up to the entries they came from', () => {
+  const rows = [{ entityType: 'interview' }, { entityType: 'interview' }, { entityType: 'offer' }];
+  const counts = activityCounts(rows);
+  assert.equal(counts.interview, 2);
+  assert.equal(Object.values(counts).reduce((a, b) => a + b, 0), rows.length);
+});
+
+test('an empty or missing feed is handled rather than thrown on', () => {
+  assert.deepEqual(filterActivity([]), []);
+  assert.deepEqual(filterActivity(undefined as any), []);
+  assert.deepEqual(activityCounts(undefined as any), {});
+});

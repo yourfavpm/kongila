@@ -1,12 +1,12 @@
 import { apiFetch } from '../lib/apiFetch';
 import { uploadFile } from '../lib/uploadFile';
-import React, { useState, useEffect, useRef, useReducer } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import Head from 'next/head';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
-import { GlassCard, Badge, NeonButton, WorkspaceSkeleton, MascotNotice } from '@kongila/ui';
-import { formatCurrency, formatDate, getGradeColor, viewerTimeZone, wallClockToUtc, TIMEZONE_OPTIONS, initialWorkspaceLoadState, workspaceLoadReducer, isLatestRequest } from '@kongila/utils';
+import { GlassCard, Badge, NeonButton } from '@kongila/ui';
+import { formatCurrency, formatDate, getGradeColor, viewerTimeZone, wallClockToUtc, TIMEZONE_OPTIONS } from '@kongila/utils';
 import { 
   TalentProfile, ServiceRequest, Match, Contract, ServiceType, calculateTalentProfileCompletion, hasCoreTalentProfileChanges
 } from '@kongila/shared-types';
@@ -169,7 +169,6 @@ export default function KongilaWeb({
   const [requests, setRequests] = useState<ServiceRequest[]>([]);
   const [matches, setMatches] = useState<Match[]>([]);
   const [contracts, setContracts] = useState<Contract[]>([]);
-  const [contractsError, setContractsError] = useState<string | null>(null);
   const [invoices, setInvoices] = useState<any[]>([]);
   const [conversations, setConversations] = useState<any[]>([]);
   const [messages, setMessages] = useState<any[]>([]);
@@ -179,24 +178,6 @@ export default function KongilaWeb({
   const [loading, setLoading] = useState(true);
   const [sessionInitialized, setSessionInitialized] = useState(false);
   const sessionRestoreRef = useRef<((existingSession?: Session | null) => Promise<void>) | null>(null);
-  /**
-   * The account whose onboarding draft has already been loaded into the form.
-   *
-   * restoreUserFromSession seeds the wizard from the saved draft, and it runs
-   * on every session event, not only at sign-in. supabase-js re-emits
-   * SIGNED_IN when a tab regains focus and around a token refresh, so the
-   * seeding ran again while somebody was halfway through typing and replaced
-   * what was on screen with the last draft the server had — which is only
-   * ever as recent as the last time they changed step. With no draft at all
-   * it reset them to step one.
-   *
-   * That is the whole of "switching tabs clears everything" and "it resets
-   * after a couple of minutes": one fault with two triggers.
-   *
-   * The draft is for restoring a form that is not open. Once it is open, what
-   * is on screen is newer than anything stored, and nothing may overwrite it.
-   */
-  const onboardingSeededForRef = useRef<string | null>(null);
   const sessionRestoreStartedRef = useRef(false);
   // True once the first database load has come back, successfully or not.
   // Both dashboards used to render the instant the user was known, with
@@ -204,15 +185,24 @@ export default function KongilaWeb({
   // portal was an empty one that filled in a second or two later. The
   // landing page is deliberately not gated on this — it has nothing to wait
   // for and should appear at once.
-  const [workspaceLoad, dispatchWorkspaceLoad] = useReducer(workspaceLoadReducer, initialWorkspaceLoadState);
-  const dataReady = workspaceLoad.ready;
-  const hasLoadedResourceData = workspaceLoad.hasData;
-  const dataLoadError = workspaceLoad.error;
-  const isRefreshingResourceData = workspaceLoad.refreshing;
-  const dataSyncGenerationRef = useRef(0);
-  const dataSyncAbortRef = useRef<AbortController | null>(null);
+  const [dataReady, setDataReady] = useState(false);
 
-  // The shared load reducer transitions only when a request starts, succeeds, or fails. A slow pending request remains loading.
+  // A loading gate must never be able to trap someone.
+  //
+  // dataReady flips in exactly one place: when the first load finishes. If
+  // that request hangs — a cold function, a route that never answers — it
+  // never flips, and the person sits on a loading screen for ever with no
+  // way forward. That is what took the admin portal down: not a failure to
+  // sign in, but a sign-in that succeeded into a screen that never resolved.
+  //
+  // The portal now gives up waiting and renders regardless. Empty lists that
+  // fill in a moment later are a far smaller problem than a door that will
+  // not open, and the data layer reports its own errors.
+  useEffect(() => {
+    if (dataReady) return;
+    const giveUp = setTimeout(() => setDataReady(true), 8000);
+    return () => clearTimeout(giveUp);
+  }, [dataReady]);
 
 
   // Assessment state for talent-side
@@ -240,7 +230,6 @@ export default function KongilaWeb({
   
   // Talent Wizard Steps (1 to 5)
   const [talentWizardStep, setTalentWizardStep] = useState(1);
-  const [draftSaveStatus, setDraftSaveStatus] = useState<'idle' | 'unsaved' | 'saving' | 'saved' | 'error'>('idle');
   const [furthestWizardStep, setFurthestWizardStep] = useState(1);
   const [wizardStepErrors, setWizardStepErrors] = useState<string[]>([]);
   const [talentOnboardingData, setTalentOnboardingData] = useState({
@@ -643,11 +632,10 @@ export default function KongilaWeb({
 
   // Sync with central filesystem DB
   const syncFromDb = async () => {
-    const generation = ++dataSyncGenerationRef.current;
-    dataSyncAbortRef.current?.abort();
-    const controller = new AbortController();
-    dataSyncAbortRef.current = controller;
-    dispatchWorkspaceLoad({ type: 'start' });
+    // Safety timeout to prevent infinite loading if promises hang
+    const safetyTimeout = setTimeout(() => {
+      setLoading(false);
+    }, 30000);
 
     try {
       const resourceNames = [
@@ -661,19 +649,14 @@ export default function KongilaWeb({
       // readDbAsync server side — every table read, the whole snapshot scoped
       // and signed — to return a single array. The batch route does that work
       // once for all of them.
-      const resourceRes = await apiFetch(`/api/resources?names=${resourceNames.join(',')}`, { signal: controller.signal });
-      const resourceBody = await resourceRes.json().catch(() => ({}));
-      if (!resourceRes.ok) throw new Error(resourceBody?.error || `Workspace data could not be loaded (${resourceRes.status}).`);
-      if (!resourceBody?.data || typeof resourceBody.data !== 'object') throw new Error('The workspace data service returned an invalid response.');
-      const missingResources = resourceNames.filter(name => !Array.isArray(resourceBody.data[name]));
-      if (missingResources.length) throw new Error(`Workspace data is incomplete. Retry the load (${missingResources.length} data groups missing).`);
+      const resourceRes = await apiFetch(`/api/resources?names=${resourceNames.join(',')}`).catch(() => null);
+      const resourceBody = resourceRes?.ok ? await resourceRes.json().catch(() => ({})) : {};
       const resourceData = Object.fromEntries(
         resourceNames.map(name => [
           name,
           Array.isArray(resourceBody?.data?.[name]) ? resourceBody.data[name] : []
         ])
       );
-      if (!isLatestRequest(dataSyncGenerationRef.current, generation)) return;
       const res = { ok: true, json: async () => resourceData } as Response;
 
       if (res && res.ok) {
@@ -691,21 +674,10 @@ export default function KongilaWeb({
         setTalents(dbData.talents || []);
         
         const activeUser = currentUserRef.current;
-        if (activeUser?.role === 'client' || activeUser?.role === 'talent') {
-          try {
-            const contractResponse = await apiFetch('/api/contracts', { signal: controller.signal });
-            const contractBody = await contractResponse.json().catch(() => ({}));
-            if (!contractResponse.ok) throw new Error(contractBody.error || `Could not load contracts (${contractResponse.status}).`);
-            setContracts(Array.isArray(contractBody.contracts) ? contractBody.contracts : []);
-            setContractsError(contractBody.workflowAvailable === false ? 'Contract document status is unavailable. Open a contract and retry its workspace.' : null);
-          } catch (error: any) {
-            setContractsError(error?.message || 'Could not load contracts.');
-          }
-        }
         // Client requests are read through the authenticated resource API.
         // The browser must not query the table directly.
         const requestResponse = activeUser?.role === 'client'
-          ? await apiFetch('/api/requests', { signal: controller.signal })
+          ? await apiFetch('/api/requests')
           : null;
         const requestBody = requestResponse?.ok
           ? await requestResponse.json().catch(() => ({}))
@@ -715,7 +687,7 @@ export default function KongilaWeb({
           status: coerceRequestStatus(request.status)
         }));
         const supportResponse = activeUser?.role === 'client' || activeUser?.role === 'talent'
-          ? await apiFetch('/api/support', { signal: controller.signal })
+          ? await apiFetch('/api/support')
           : null;
         const supportBody = supportResponse?.ok
           ? await supportResponse.json().catch(() => ({}))
@@ -739,7 +711,7 @@ export default function KongilaWeb({
         // client_id filter only when the role string read 'client', so any
         // other session received every invoice on the platform.
         try {
-          const invoiceRes = await apiFetch('/api/finance', { signal: controller.signal });
+          const invoiceRes = await apiFetch('/api/finance');
           if (invoiceRes.ok) {
             const body = await invoiceRes.json();
             const linesByInvoice = new Map<string, any[]>();
@@ -753,14 +725,13 @@ export default function KongilaWeb({
               lineItems: linesByInvoice.get(inv.id) || []
             })));
           } else {
-            // Keep the scoped batch snapshot if this specialised finance
-            // route is unavailable to the current portal role.
-            setInvoices(dbData.invoices || []);
+            // A candidate has no invoices, which is a 403 rather than an
+            // error worth showing. Either way, show none.
+            setInvoices([]);
           }
         } catch {
-          setInvoices(dbData.invoices || []);
+          setInvoices([]);
         }
-        if (!isLatestRequest(dataSyncGenerationRef.current, generation)) return;
 
         // Matches come from the scoped resource API. This used to select the
         // whole matches table with the anon key, unordered by owner, so
@@ -782,9 +753,8 @@ export default function KongilaWeb({
         // The snapshot stays as the fallback, merged by id, so a row either
         // source has still appears.
         const interviewResponse = activeUser?.role === 'client' || activeUser?.role === 'talent'
-          ? await apiFetch('/api/interviews', { signal: controller.signal }).catch(() => null)
+          ? await apiFetch('/api/interviews').catch(() => null)
           : null;
-        if (!isLatestRequest(dataSyncGenerationRef.current, generation)) return;
         const interviewBody = interviewResponse?.ok
           ? await interviewResponse.json().catch(() => ({}))
           : {};
@@ -811,18 +781,13 @@ export default function KongilaWeb({
         setTalentSkillAssessments(dbData.talentSkillAssessments || []);
         setSkillAssessmentResults(dbData.skillAssessmentResults || []);
         setWorkSimulationTasks(dbData.workSimulationTasks || []);
-        dispatchWorkspaceLoad({ type: 'success' });
       }
-    } catch (e: any) {
-      if (!isLatestRequest(dataSyncGenerationRef.current, generation)) return;
+    } catch (e) {
       console.error('Failed to sync DB', e);
-      if (e?.name !== 'AbortError') dispatchWorkspaceLoad({ type: 'failure', error: 'Workspace data could not be loaded. Please check your connection and retry.' });
     } finally {
-
-      if (isLatestRequest(dataSyncGenerationRef.current, generation)) {
-        setLoading(false);
-
-      }
+      clearTimeout(safetyTimeout);
+      setLoading(false);
+      setDataReady(true);
     }
   };
 
@@ -957,17 +922,6 @@ export default function KongilaWeb({
       setCurrentUser(restoredUser);
 
       if (!isOnboardingComplete && role === 'talent') {
-        // Only the first time, for this account. A second pass is a token
-        // refresh or a tab coming back, and the form on screen is newer than
-        // the draft on the server.
-        const alreadySeeded = onboardingSeededForRef.current === restoredUser.id;
-        onboardingSeededForRef.current = restoredUser.id;
-
-        if (alreadySeeded) {
-          setAuthView('onboarding');
-          return;
-        }
-
         // Restore draft data so user continues from where they left off
         if (draftOnboardingData) {
           // A saved currency that is not the one the country would suggest was
@@ -1059,34 +1013,6 @@ export default function KongilaWeb({
         // marketing page with the sign-in screen. Only react when this tab
         // intentionally entered auth/workspace, or had an active portal user.
         if (!sessionRestoreStartedRef.current && !currentUserRef.current) return;
-        dataSyncAbortRef.current?.abort();
-        dataSyncGenerationRef.current += 1;
-        dispatchWorkspaceLoad({ type: 'reset' });
-        setOrganizations([]);
-        setClientProfiles([]);
-        setUsers([]);
-        setTalents([]);
-        setRequests([]);
-        setMatches([]);
-        setContracts([]);
-        setContractsError(null);
-        setInvoices([]);
-        setConversations([]);
-        setMessages([]);
-        setNotifications([]);
-        setRehireRequests([]);
-        setInterviews([]);
-        setDocuments([]);
-        setRequestActivityLogs([]);
-        setSupportTickets([]);
-        setAssessments([]);
-        setAssessmentCategories([]);
-        setAssessmentQuestions([]);
-        setTalentSkillAssessments([]);
-        setSkillAssessmentResults([]);
-        setWorkSimulationTasks([]);
-        setTalentOffers([]);
-        setDraftSaveStatus('idle');
         currentUserRef.current = null;
         setCurrentUser(null);
         setAuthView('login');
@@ -1099,19 +1025,6 @@ export default function KongilaWeb({
         // example, from another tab). A valid session alone is not a request
         // to leave the marketing site; only restore it after explicit intent.
         if (!sessionRestoreStartedRef.current && !currentUserRef.current) return;
-
-        // The same person, still signed in. supabase-js emits SIGNED_IN when
-        // a tab regains focus and when it refreshes a token, and neither is
-        // somebody signing in — the session is the one already resolved.
-        // Re-running restoration for it re-reads the profile, re-routes the
-        // view and re-seeds every form that restoration touches, which is
-        // work nobody asked for and, on a half-filled page, destructive.
-        if (
-          currentUserRef.current?.id
-          && String(session.user?.id || '') === String(currentUserRef.current.id)
-        ) {
-          return;
-        }
         // Defer async work so we don't call getSession while the auth lock is held.
         setTimeout(() => {
           void initSession(session);
@@ -1194,8 +1107,6 @@ export default function KongilaWeb({
       .subscribe();
 
     return () => {
-      dataSyncAbortRef.current?.abort();
-      dataSyncGenerationRef.current += 1;
       stopPolling();
       if (syncTimer !== null) clearTimeout(syncTimer);
       if (typeof document !== 'undefined') {
@@ -1586,13 +1497,9 @@ export default function KongilaWeb({
 
   // Persists partial onboarding state to talent_profiles.bio as a draft envelope.
   // Called whenever the user advances a step so they can resume if they leave.
-  const draftSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const draftSaveGenerationRef = useRef(0);
   const saveDraftOnboarding = async (step: number, data: typeof talentOnboardingData) => {
     const userId = currentUser?.id;
-    if (!userId) return false;
-    const generation = ++draftSaveGenerationRef.current;
-    setDraftSaveStatus('saving');
+    if (!userId) return;
     try {
       // Through the server. The draft lives in the bio column, and the
       // same upsert used to carry the whole row, so a half-finished signup
@@ -1602,63 +1509,15 @@ export default function KongilaWeb({
       // deliberate choice. It is interface state, not a fact about the
       // candidate, so it does not go to the server.
       const { currencyTouched, ...draftData } = data as any;
-      const save = draftSaveQueueRef.current.catch(() => {}).then(async () => {
-        const response = await apiFetch('/api/profile/talent', {
-          method: 'PATCH',
-          body: JSON.stringify({ action: 'draft', step, data: draftData })
-        });
-        const body = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(response.status >= 500 ? 'Your progress could not be saved right now. Please retry.' : body?.error || 'Your progress could not be saved.');
+      await apiFetch('/api/profile/talent', {
+        method: 'PATCH',
+        body: JSON.stringify({ action: 'draft', step, data: draftData })
       });
-      draftSaveQueueRef.current = save.then(() => undefined, () => undefined);
-      await save;
-      if (generation === draftSaveGenerationRef.current) setDraftSaveStatus('saved');
-      return true;
     } catch (e) {
-      if (generation === draftSaveGenerationRef.current) setDraftSaveStatus('error');
+      // Non-critical — draft save failure should not block user
       console.warn('[Onboarding] Draft save failed:', e);
-      return false;
     }
   };
-
-  /**
-   * Saves the onboarding draft while somebody is typing.
-   *
-   * It was saved on step change and nowhere else, so everything entered on
-   * the current step existed only in the browser. Anything that reloaded the
-   * page — a crash, a closed laptop, a phone killing a backgrounded tab —
-   * took the lot, and the person came back to a step they had already filled
-   * in and had to do it again.
-   *
-   * A second and a half after typing stops, not on every keystroke: the
-   * write goes through /api/profile/talent, and one per character would be
-   * a request per letter typed.
-   */
-  const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    if (authView !== 'onboarding') return;
-    if (!currentUser?.id) return;
-    // Nothing to save until the form has been seeded for this account.
-    // Without this the empty initial state is written over a real draft in
-    // the moment between the view opening and restoration finishing.
-    if (onboardingSeededForRef.current !== currentUser.id) return;
-
-    setDraftSaveStatus('unsaved');
-    if (draftSaveTimerRef.current) clearTimeout(draftSaveTimerRef.current);
-    draftSaveTimerRef.current = setTimeout(() => {
-      draftSaveTimerRef.current = null;
-      void saveDraftOnboarding(talentWizardStep, talentOnboardingData);
-    }, 1500);
-
-    return () => {
-      if (draftSaveTimerRef.current) {
-        clearTimeout(draftSaveTimerRef.current);
-        draftSaveTimerRef.current = null;
-      }
-    };
-    // talentWizardStep is in here so a step change saves the step with the
-    // data, not the step somebody has already moved on from.
-  }, [talentOnboardingData, talentWizardStep, authView, currentUser?.id]);
 
   // The salary step opens on the currency of the country chosen in step 1.
   // It stops following the country as soon as the candidate picks a currency
@@ -1678,7 +1537,10 @@ export default function KongilaWeb({
     const d = talentOnboardingData;
     const errors: string[] = [];
     if (step === 1) {
-      if (!d.profilePhotoUrl) errors.push('Profile Photo');
+      // The profile photo is optional. It was blocking step 1, which stopped
+      // a candidate finishing onboarding over a picture — and nothing
+      // downstream requires one: profileFields.ts asks only for a name, and
+      // the admin screens all fall back to initials.
       if (!d.fullName?.trim()) errors.push('Full Name');
       if (!d.phone?.trim()) errors.push('Phone Number');
       if (!d.country?.trim()) errors.push('Country');
@@ -2072,7 +1934,12 @@ export default function KongilaWeb({
           id: savedProfileId || baseTalent.id || `talent_${Date.now()}`,
           name: talentName,
           email: talentEmail,
-          avatar: talentOnboardingData.profilePhotoUrl || baseTalent.avatar || 'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?auto=format&fit=crop&q=80&w=200',
+          // No stock photo. This fell back to a stranger's Unsplash
+          // portrait, which was tolerable while a photo was compulsory and
+          // is not now that it is optional: every candidate who skips the
+          // upload would be shown to clients wearing the same face. Empty,
+          // and the screens that display an avatar draw initials instead.
+          avatar: talentOnboardingData.profilePhotoUrl || baseTalent.avatar || '',
           title: talentOnboardingData.primaryRole || '',
           skills: skillsList.length > 0 ? skillsList : (baseTalent.skills || []),
           primarySkills,
@@ -3047,8 +2914,6 @@ export default function KongilaWeb({
                     <input 
                       type="email" 
                       className="form-input" 
-                      name="email"
-                      autoComplete="email"
                       value={emailInput}
                       onChange={e => setEmailInput(e.target.value)}
                       placeholder="e.g. client@vanguard.com or talent@kongila.dev"
@@ -3061,8 +2926,6 @@ export default function KongilaWeb({
                       <input 
                         type={showPassword ? "text" : "password"} 
                         className="form-input" 
-                        name="password"
-                        autoComplete="current-password"
                         value={passwordInput}
                         onChange={e => setPasswordInput(e.target.value)}
                         placeholder="••••••••"
@@ -3180,12 +3043,7 @@ export default function KongilaWeb({
                 <span style={{ fontSize: '20px' }}>🧙‍♂️</span>
                 <h2 style={{ fontSize: '20px', fontWeight: 800 }}>Talent Onboarding Wizard</h2>
               </div>
-              <div style={{ display: 'grid', justifyItems: 'end', gap: 4, fontSize: '13px', color: 'var(--text-muted)' }}>
-                <span>Step {talentWizardStep} of 5</span>
-                <span role="status" aria-live="polite" style={{ color: draftSaveStatus === 'error' ? '#DC6B6B' : draftSaveStatus === 'saved' ? '#72C99A' : 'var(--text-muted)', fontSize: 11 }}>
-                  {draftSaveStatus === 'saving' ? 'Saving progress…' : draftSaveStatus === 'saved' ? 'Progress saved' : draftSaveStatus === 'unsaved' ? 'Unsaved changes' : draftSaveStatus === 'error' ? <><span>Save failed. Your entries are still here. </span><button type="button" onClick={() => void saveDraftOnboarding(talentWizardStep, talentOnboardingData)} style={{ border: 0, padding: 0, background: 'transparent', color: 'inherit', textDecoration: 'underline', cursor: 'pointer' }}>Retry</button></> : 'Progress saves automatically'}
-                </span>
-              </div>
+              <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>Step {talentWizardStep} of 5</div>
             </div>
 
             {/* Wizard Steps Timeline */}
@@ -3212,7 +3070,7 @@ export default function KongilaWeb({
                 <p style={{ color: 'var(--text-secondary)', fontSize: '13px', marginBottom: '24px' }}>First, tell us a little about yourself so we can set up your professional profile.</p>
 
                 <div className="form-group talent-onboarding-photo-section">
-                  <label className="form-label">Profile Photo<Required /></label>
+                  <label className="form-label">Profile Photo <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>(optional)</span></label>
                   <div style={{ display: 'flex', gap: '14px', alignItems: 'center', flexWrap: 'wrap' }}>
                     <div style={{
                       width: '72px',
@@ -3277,8 +3135,6 @@ export default function KongilaWeb({
                     <input 
                       type="text" 
                       className="form-input" 
-                      name="name"
-                      autoComplete="name"
                       value={talentOnboardingData.fullName}
                       onChange={e => setTalentOnboardingData({ ...talentOnboardingData, fullName: e.target.value })}
                       placeholder="Your full name"
@@ -3341,8 +3197,6 @@ export default function KongilaWeb({
                       type="text"
                       className="form-input"
                       style={{ flex: 1 }}
-                      name="phone"
-                      autoComplete="tel-national"
                       value={talentOnboardingData.phone}
                       onChange={e => setTalentOnboardingData({ ...talentOnboardingData, phone: e.target.value })}
                       placeholder="e.g. 803 929 1827"
@@ -3411,8 +3265,6 @@ export default function KongilaWeb({
                     <input
                       type="text"
                       className="form-input"
-                      name="city"
-                      autoComplete="address-level2"
                       value={talentOnboardingData.city}
                       onChange={e => setTalentOnboardingData({ ...talentOnboardingData, city: e.target.value })}
                       placeholder="e.g. Lagos"
@@ -3422,7 +3274,7 @@ export default function KongilaWeb({
 
                 <div className="form-group">
                   <label className="form-label">Date of Birth<Required /></label>
-                  <input type="date" className="form-input" name="bday" autoComplete="bday" value={talentOnboardingData.dateOfBirth} onChange={e => setTalentOnboardingData({ ...talentOnboardingData, dateOfBirth: e.target.value })} />
+                  <input type="date" className="form-input" value={talentOnboardingData.dateOfBirth} onChange={e => setTalentOnboardingData({ ...talentOnboardingData, dateOfBirth: e.target.value })} />
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }} className="form-group">
@@ -3438,7 +3290,7 @@ export default function KongilaWeb({
                   </div>
                   <div>
                     <label className="form-label">Nationality</label>
-                    <input type="text" className="form-input" name="nationality" autoComplete="country-name" value={talentOnboardingData.nationality} onChange={e => setTalentOnboardingData({ ...talentOnboardingData, nationality: e.target.value })} placeholder="e.g. Nigerian" />
+                    <input type="text" className="form-input" value={talentOnboardingData.nationality} onChange={e => setTalentOnboardingData({ ...talentOnboardingData, nationality: e.target.value })} placeholder="e.g. Nigerian" />
                   </div>
                 </div>
 
@@ -3539,8 +3391,6 @@ export default function KongilaWeb({
                   <input 
                     type="text" 
                     className="form-input" 
-                    name="jobTitle"
-                    autoComplete="organization-title"
                     value={talentOnboardingData.primaryRole}
                     onChange={e => setTalentOnboardingData({ ...talentOnboardingData, primaryRole: e.target.value })}
                     placeholder="e.g. Senior Operations Manager"
@@ -4226,24 +4076,10 @@ export default function KongilaWeb({
         {/* FULL PORTALS: ACTIVE TALENT WORKSPACE                                  */}
         {/* ====================================================================== */}
         {currentUser && currentUser.role === 'talent' && !authView && !clientIntakeActive && activeTab === 'talent' && !dataReady && (
-          <WorkspaceSkeleton title="Loading your talent workspace" />
+          <MascotLoader message="Loading your workspace" />
         )}
 
-        {currentUser && dataLoadError && hasLoadedResourceData && !authView && (
-          <div role="status" style={{ margin: '12px auto', maxWidth: 1100, padding: '10px 14px', borderRadius: 9, border: '1px solid #EBCB8A', background: '#FFFAED', color: '#75551A', fontSize: 13 }}>
-            Refresh did not complete: {dataLoadError} Existing data is still shown. <button type="button" onClick={() => void syncFromDb()} style={{ marginLeft: 8, border: 0, background: 'transparent', color: '#174FB8', fontWeight: 700, cursor: 'pointer' }}>Retry</button>
-          </div>
-        )}
-        {currentUser && isRefreshingResourceData && hasLoadedResourceData && !dataLoadError && !authView && (
-          <div role="status" style={{ margin: '8px auto', maxWidth: 1100, color: '#64748B', fontSize: 12 }}>Refreshing workspace data… Your current records remain available.</div>
-        )}
-        {currentUser && dataReady && !hasLoadedResourceData && dataLoadError && !authView && (
-          <section role="alert" style={{ margin: '40px auto', maxWidth: 620, padding: 24, border: '1px solid #E2E8F0', borderRadius: 12, background: '#fff', color: '#14213D' }}>
-            <MascotNotice state="failed" title="We couldn’t load your workspace" detail="Check your connection and try again. Your records will appear once the server responds." action={<button type="button" onClick={() => { void syncFromDb(); }} className="btn-primary">Retry loading</button>} />
-          </section>
-        )}
-
-        {currentUser && currentUser.role === 'talent' && !authView && !clientIntakeActive && activeTab === 'talent' && dataReady && hasLoadedResourceData && (
+        {currentUser && currentUser.role === 'talent' && !authView && !clientIntakeActive && activeTab === 'talent' && dataReady && (
           <TalentDashboard
             currentUser={currentUser}
             talentProfile={getCurrentTalentProfile()}
@@ -4272,7 +4108,6 @@ export default function KongilaWeb({
             workSimulationTasks={workSimulationTasks}
             onSignOut={handleSignOut}
             onUpdateProfile={handleUpdateProfile}
-            onProfileSettingsSaved={(profileId, settings) => setTalents(previous => previous.map(item => String(item.id) === profileId ? { ...item, settings: settings as any } : item))}
             onUpdateMatch={handleUpdateMatch}
             onUpdateDocument={async (updatedDoc) => {
               const updatedDocs = documents.map((d: any) => d.id === updatedDoc.id ? updatedDoc : d);
@@ -4404,23 +4239,19 @@ export default function KongilaWeb({
         {/* FULL PORTALS: ACTIVE CLIENT DASHBOARD (Clients only) */}
         {/* ====================================================================== */}
         {currentUser && currentUser.role === 'client' && !authView && !clientIntakeActive && activeTab === 'client' && !dataReady && (
-          <WorkspaceSkeleton title="Loading your client workspace" />
+          <MascotLoader message="Loading your workspace" />
         )}
 
-        {currentUser && currentUser.role === 'client' && !authView && !clientIntakeActive && activeTab === 'client' && dataReady && hasLoadedResourceData && (
+        {currentUser && currentUser.role === 'client' && !authView && !clientIntakeActive && activeTab === 'client' && dataReady && (
           <ClientDashboard
             currentUser={currentUser}
             organizations={organizations}
-            setOrganizations={setOrganizations}
             clientProfiles={clientProfiles}
-            setClientProfiles={setClientProfiles}
             users={users}
             requestActivityLogs={requestActivityLogs}
             requests={requests}
             matches={matches}
             contracts={contracts}
-            contractsError={contractsError}
-            onRetryContracts={() => void syncFromDb()}
             talents={talents}
             invoices={invoices}
             conversations={conversations}

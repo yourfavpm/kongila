@@ -1104,7 +1104,8 @@ export async function listAllContracts(actor: Actor): Promise<UploadContractResu
   const talentIds = Array.from(new Set(
     (contracts || []).map((row: any) => row.talent_id).filter(Boolean).map(String)));
 
-  const [{ data: documents }, { data: invoices }, { data: clients }, { data: talents }] =
+  const [{ data: documents }, { data: invoices }, { data: clients }, { data: talents },
+         { data: assignments }] =
     await Promise.all([
     supabase.from('contract_documents').select('*').in('contract_id', ids),
     // Only whether one exists, and what it is. The overview shows a
@@ -1124,7 +1125,25 @@ export async function listAllContracts(actor: Actor): Promise<UploadContractResu
       : Promise.resolve({ data: [] as any[] }),
     talentIds.length
       ? supabase.from('talent_profiles').select('id, full_name').in('id', talentIds)
-      : Promise.resolve({ data: [] as any[] })
+      : Promise.resolve({ data: [] as any[] }),
+
+    // Whether the engagement has been set up, and whether it has started.
+    //
+    // A contract activated ahead of its start date keeps the row status
+    // `fully_signed` on purpose — the work has not begun — while its
+    // assignment sits at `pending_start`. Without this the overview could
+    // not tell that apart from a contract nobody had activated at all, so
+    // it went on offering an Activate button that does nothing: the
+    // activation function sees the assignment, returns early and changes
+    // nothing, while the screen reports success.
+    //
+    // Tolerates the table not being there. Contracts are the older module
+    // and a database without the 2026-11-19 engagement migration should
+    // show the overview, not an error.
+    supabase.from('assignments')
+      .select('id, contract_id, status, start_date, service_line')
+      .in('contract_id', ids)
+      .then((result: any) => (result.error ? { data: [] as any[] } : result))
   ]);
 
   const clientById = new Map<string, any>();
@@ -1137,6 +1156,12 @@ export async function listAllContracts(actor: Actor): Promise<UploadContractResu
     const key = String(row.contract_id);
     if (!docsByContract.has(key)) docsByContract.set(key, []);
     docsByContract.get(key)!.push(toDocument(row));
+  }
+
+  const assignmentByContract = new Map<string, any>();
+  for (const row of assignments || []) {
+    const key = String(row.contract_id);
+    if (!assignmentByContract.has(key)) assignmentByContract.set(key, row);
   }
 
   const invoiceByContract = new Map<string, any>();
@@ -1159,6 +1184,7 @@ export async function listAllContracts(actor: Actor): Promise<UploadContractResu
   const rows = (contracts || []).sort((a: any, b: any) => sortKey(b) - sortKey(a)).map((contract: any) => {
     const docs = docsByContract.get(String(contract.id)) || [];
     const invoice = invoiceByContract.get(String(contract.id)) || null;
+    const assignment = assignmentByContract.get(String(contract.id)) || null;
     const input = {
       rowStatus: contract.status,
       documents: docs,
@@ -1195,6 +1221,19 @@ export async function listAllContracts(actor: Actor): Promise<UploadContractResu
       outstanding: whatIsOutstanding(docs),
       canInvoice: canGenerateInvoice(input),
       invoiceBlockedReason: invoiceBlockedReason(input),
+
+      // The engagement behind this contract, when one has been set up.
+      // `scheduled` is the case the screen could not see: activated, with a
+      // start date still ahead of it.
+      engagement: assignment
+        ? {
+            id: assignment.id,
+            status: assignment.status,
+            startDate: assignment.start_date,
+            serviceLine: assignment.service_line,
+            scheduled: String(assignment.status) === 'pending_start'
+          }
+        : null,
 
       // What the engagement is worth, as the row already records it. Not
       // computed: no fee rule is applied anywhere since invoices became

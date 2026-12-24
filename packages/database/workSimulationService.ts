@@ -225,6 +225,12 @@ export async function submitWorkSimulationTask(
     }).catch(() => {});
   }
 
+  await recordAudit(actor, {
+    action: 'Submit Work Simulation',
+    details: `Submitted work simulation task ${input.taskId}.`,
+    entityType: 'work_simulation', entityId: String(input.taskId)
+  });
+
   return { ok: true, status: 200, data: toTask(data) };
 }
 

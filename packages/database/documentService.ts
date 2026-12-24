@@ -14,7 +14,7 @@
 import { getSupabaseClient } from './index';
 import type { RequestActor as Actor } from './scope';
 import { notifyUsers, notifyAdmins } from './notify';
-import { recordAudit } from './audit';
+import { recordAudit, SYSTEM_ACTOR } from './audit';
 import {
   planSupersede,
   isVersionedType,
@@ -259,6 +259,18 @@ export async function checkDocumentExpiry(now: Date = new Date()): Promise<Docum
     }, { inAppOnly: true });
     warnings.push(...result.warnings);
   }
+
+  /*
+   * A nightly job acts on records with no signed-in actor. Attributed to
+   * SYSTEM_ACTOR so the trail can say why a certification changed state
+   * overnight, and can never be mistaken for somebody's act.
+   */
+  await recordAudit(SYSTEM_ACTOR, {
+    action: 'Check Document Expiry',
+    details: `Checked ${documents.length} document(s): `
+      + `${expired.length} expired, ${notified} notice(s) sent.`,
+    entityType: 'document'
+  });
 
   return {
     ok: true,

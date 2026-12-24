@@ -442,6 +442,12 @@ export async function saveOnboardingDraft(
       });
 
   if (error) return fail(500, `Your progress was not saved: ${error.message}`);
+  await recordAudit(actor, {
+    action: 'Save Onboarding Draft',
+    details: `Saved onboarding step ${input.step}.`,
+    entityType: 'talent', entityId: actor.talentProfileId || actor.userId
+  });
+
   return { ok: true, status: 200, data: { saved: true, step: input.step } };
 }
 
@@ -462,5 +468,11 @@ export async function updateTalentSettings(
     .from('talent_profiles').update({ settings }).eq('id', ownProfileId(actor));
 
   if (error) return fail(500, `Your settings were not saved: ${error.message}`);
+  await recordAudit(actor, {
+    action: 'Update Talent Settings',
+    details: `Changed ${Object.keys(settings || {}).length} setting(s).`,
+    entityType: 'talent', entityId: actor.talentProfileId || actor.userId
+  });
+
   return { ok: true, status: 200, data: { settings } };
 }

@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { getSupabaseClient,
+  getSetting,
   secretsMatch,
   bearerFrom
 } from '@kongila/database';
@@ -37,20 +38,6 @@ import { sendEmail, emailIsConfigured } from '@kongila/notifications';
  * unauthenticated endpoint that anyone can use to send mail from your domain.
  */
 
-interface Window {
-  column: 'reminder_24h_sent_at' | 'reminder_1h_sent_at';
-  /** Minutes before the start that this reminder is due. */
-  leadMinutes: number;
-  /** How wide a net to cast, so a missed run still catches it. */
-  toleranceMinutes: number;
-  label: string;
-}
-
-const WINDOWS: Window[] = [
-  { column: 'reminder_24h_sent_at', leadMinutes: 24 * 60, toleranceMinutes: 90, label: 'tomorrow' },
-  { column: 'reminder_1h_sent_at', leadMinutes: 60, toleranceMinutes: 30, label: 'in about an hour' }
-];
-
 // Compared in constant time: `===` returns sooner the earlier a guess goes
 // wrong, which leaks the secret a character at a time.
 function authorised(req: NextApiRequest): boolean {
@@ -82,8 +69,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const summary = { checked: 0, sent: 0, skipped: 0, failed: 0, errors: [] as string[] };
 
   try {
+    const configured = await getSetting<unknown>('reminder_hours_before', [24, 1]);
+    const reminderHours = Array.isArray(configured)
+      ? Array.from(new Set(configured.map(Number).filter(hour => Number.isInteger(hour) && hour > 0 && hour <= 720)))
+      : [24, 1];
+    if (reminderHours.length === 0) return res.status(200).json({ ...summary, skipped: 0, remindersDisabled: true });
+
     // One read covering the widest window, rather than a query per reminder.
-    const horizon = new Date(now + 26 * 60 * 60 * 1000).toISOString();
+    const horizon = new Date(now + (Math.max(...reminderHours) + 2) * 60 * 60 * 1000).toISOString();
     const floor = new Date(now - 60 * 60 * 1000).toISOString();
 
     const { data: interviews, error } = await supabase
@@ -109,10 +102,25 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       if (!startsAt) { summary.skipped++; continue; }
       const minutesAway = (new Date(startsAt).getTime() - now) / 60_000;
 
-      for (const window of WINDOWS) {
-        if (interview[window.column]) continue;
-        const distance = Math.abs(minutesAway - window.leadMinutes);
-        if (minutesAway < 0 || distance > window.toleranceMinutes) continue;
+      for (const leadHours of reminderHours) {
+        const leadMinutes = leadHours * 60;
+        const toleranceMinutes = Math.max(30, Math.min(90, leadMinutes * 0.05));
+        const distance = Math.abs(minutesAway - leadMinutes);
+        if (minutesAway < 0 || distance > toleranceMinutes) continue;
+
+        // Claim this interview/window once before sending. The unique key
+        // makes concurrent cron calls idempotent; failures stay inspectable.
+        const { data: claim, error: claimError } = await supabase
+          .from('interview_reminder_deliveries')
+          .upsert({ interview_id: String(interview.id), lead_hours: leadHours, status: 'processing' }, {
+            onConflict: 'interview_id,lead_hours', ignoreDuplicates: true
+          })
+          .select('id')
+          .maybeSingle();
+        if (claimError) throw new Error(`Reminder delivery ledger unavailable: ${claimError.message}`);
+        if (!claim) { summary.skipped++; continue; }
+
+        const label = leadHours === 24 ? 'tomorrow' : `in about ${leadHours} hour${leadHours === 1 ? '' : 's'}`;
 
         const recipients = [
           { id: interview.talent_id, zone: interview.talent_timezone },
@@ -120,20 +128,22 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         ].filter(r => r.id);
 
         let anyFailed = false;
+        let sentCount = 0;
+        const errors: string[] = [];
         for (const recipient of recipients) {
           const user = (users || []).find((u: any) => String(u.id) === String(recipient.id));
           if (!user?.email) {
-            summary.errors.push(`No email for ${recipient.id} on interview ${interview.id}.`);
+            errors.push(`No email for ${recipient.id}.`);
             anyFailed = true;
             continue;
           }
 
           const result = await sendEmail({
             to: user.email,
-            subject: `Reminder: ${interview.title || 'your Kongila interview'} ${window.label}`,
+            subject: `Reminder: ${interview.title || 'your Kongila interview'} ${label}`,
             body:
               `Hi ${user.name || 'there'},\n\n` +
-              `This is a reminder that your interview is ${window.label}.\n\n` +
+              `This is a reminder that your interview is ${label}.\n\n` +
               `${formatInstantInZone(startsAt, recipient.zone || 'UTC')}` +
               `${recipient.zone ? '' : ' (UTC — set your timezone to see this in your own time)'}\n\n` +
               (interview.meeting_link
@@ -142,25 +152,21 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
               `The Kongila team`
           });
 
-          if (result.success) summary.sent++;
+          if (result.success) { summary.sent++; sentCount++; }
           else {
             summary.failed++;
             anyFailed = true;
-            summary.errors.push(`Interview ${interview.id}: ${result.error}`);
+            errors.push(String(result.error || 'Email delivery failed.'));
           }
         }
 
-        // Stamped even on a partial failure, so a permanently undeliverable
-        // address does not make this run the same send every fifteen minutes
-        // forever. The failure is in the response and in the log.
-        const { error: stampError } = await supabase
-          .from('interviews')
-          .update({ [window.column]: new Date().toISOString() })
-          .eq('id', interview.id);
-
-        if (stampError) {
-          summary.errors.push(`Could not stamp ${window.column} on ${interview.id}: ${stampError.message}`);
-        }
+        const { error: finishError } = await supabase.from('interview_reminder_deliveries').update({
+          status: anyFailed ? 'failed' : 'sent', recipients: recipients.length,
+          sent_count: sentCount, error: errors.length ? errors.join(' ') : null,
+          completed_at: new Date().toISOString()
+        }).eq('id', claim.id);
+        if (finishError) errors.push(`Could not update delivery status: ${finishError.message}`);
+        summary.errors.push(...errors.map(message => `Interview ${interview.id} (${leadHours}h): ${message}`));
         if (anyFailed) {
           console.warn(`[cron/interview-reminders] interview ${interview.id} reminder was incomplete.`);
         }

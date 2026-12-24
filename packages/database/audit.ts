@@ -38,6 +38,29 @@ export interface AuditEntry {
  * for a caller to pass one in: the previous design let the browser name
  * whoever it liked, which is how every entry ended up as 'Admin Operator'.
  */
+/**
+ * The platform itself, for work nobody asked for.
+ *
+ * The nightly jobs act on records — invoices age, offers lapse,
+ * certifications expire — and they have no signed-in actor to attribute it
+ * to. Leaving those out of the trail means a figure changes overnight and
+ * the log has nothing to say about it, which is the question a super admin
+ * asks first.
+ *
+ * It is deliberately not a user: `userId` is a label, not an id that joins
+ * to anybody, so an entry attributed here can never be mistaken for a
+ * person's act.
+ */
+export const SYSTEM_ACTOR: Actor = {
+  userId: 'system',
+  email: null,
+  role: 'system',
+  kind: 'admin',
+  organizationId: null,
+  talentProfileId: null,
+  permissions: []
+} as unknown as Actor;
+
 export async function recordAudit(actor: Actor, entry: AuditEntry): Promise<void> {
   if (!actor) {
     console.error('[audit] refusing to record an entry with no actor:', entry.action);

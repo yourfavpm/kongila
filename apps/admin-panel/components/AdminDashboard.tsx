@@ -2,9 +2,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 
 import {
   PERIODS,
+  headlineKpis,
+  secondaryGroups,
+  ACTIVITY_KINDS,
+  activityCounts,
+  activityKind,
+  filterActivity,
   kpiGroups,
-  attentionItems,
-  attentionCounts,
   hiringFunnel,
   talentFunnel,
   trendSeries,
@@ -26,9 +30,15 @@ import { SURFACE, LINE } from './workspace/kit';
  *
  * A dashboard is opened with one question, and it is not "how many talents
  * are there". It is "what has gone wrong while I was away, and what do I do
- * about it". So the attention list sits above everything else and the
- * counts sit under it, because a count is a way into work rather than the
- * work itself.
+ * about it". Every count here is therefore a way into work: each tile
+ * carries the tab and filter that answers it, rather than being a number to
+ * look at.
+ *
+ * There was an attention list above these counts. It was removed on request:
+ * the same items are reachable from the tiles and from each workspace's own
+ * attention queue, where they sit next to the thing you would do about them.
+ * `attentionItems` and `attentionCounts` remain in analytics/dashboard.ts,
+ * exported and tested, for whatever asks next.
  *
  * Every number comes from the collections the portal already holds. There is
  * no invented metric, no fabricated history, and no status that the database
@@ -51,7 +61,6 @@ export default function AdminDashboard({
   lastUpdated,
   auditLogs = [],
   agentLogs = [],
-  renderAuditTrail,
   renderAgentConsole,
   quickActions = []
 }: {
@@ -66,7 +75,6 @@ export default function AdminDashboard({
   auditLogs?: any[];
   agentLogs?: any[];
   /** The existing trail and console, kept rather than rebuilt. */
-  renderAuditTrail?: () => React.ReactNode;
   renderAgentConsole?: () => React.ReactNode;
   quickActions?: Array<{ label: string; onClick: () => void }>;
 }) {
@@ -84,8 +92,6 @@ export default function AdminDashboard({
 
   const now = useMemo(() => new Date(), [data]);
   const groups = useMemo(() => kpiGroups(data, period, now), [data, period, now]);
-  const attention = useMemo(() => attentionItems(data, {}, now), [data, now]);
-  const counts = useMemo(() => attentionCounts(attention), [attention]);
 
   const hiring = useMemo(
     () => hiringFunnel(data.requests || [], data.offers || [], data.contracts || []),
@@ -100,10 +106,13 @@ export default function AdminDashboard({
     () => trendSeries(data.talents || [], 'dateJoined', period, now), [data, period, now]
   );
 
+  const headline = useMemo(() => headlineKpis(groups), [groups]);
+  const secondary = useMemo(() => secondaryGroups(groups), [groups]);
+
   const hasAnyData = (data.talents?.length || 0) + (data.requests?.length || 0) > 0;
 
   return (
-    <div style={{ padding: '24px 28px 48px', display: 'flex', flexDirection: 'column', gap: 22 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
       {/* ── Who, when, and how fresh ─────────────────────────────── */}
       <header style={{ display: 'flex', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap', alignItems: 'flex-end' }}>
         <div>
@@ -112,10 +121,6 @@ export default function AdminDashboard({
           </h1>
           <p style={{ margin: '6px 0 0', fontSize: 13.5, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
             {now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
-            {' · '}
-            {attention.length === 0
-              ? 'Nothing is waiting on operations.'
-              : `${attention.length} thing${attention.length === 1 ? '' : 's'} need attention.`}
             {lastUpdated && (
               <span style={{ color: 'var(--text-muted)' }}>
                 {' · '}updated {lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
@@ -154,20 +159,35 @@ export default function AdminDashboard({
         <DashboardSkeleton />
       ) : (
         <>
-          {/* ── What needs attention ───────────────────────────────
-              First, and largest. The thing an operator came for. */}
-          <AttentionCentre
-            items={attention}
-            counts={counts}
-            onNavigate={onNavigate}
-            everLoaded={hasAnyData}
-          />
+          {/*
+            The band.
 
-          {/* ── The counts ─────────────────────────────────────────── */}
-          {groups.map(group => (
+            Five groups of comparable tiles is the right shape for browsing
+            and the wrong one for opening a dashboard: twenty-odd equal
+            rectangles say everything matters equally, so the eye lands
+            nowhere. Four figures lead — supply, demand, motion, outcome —
+            and the rest sit beneath them, smaller, each still one click
+            from the work behind it.
+
+            Both come from the same kpiGroups call, so the headline cannot
+            disagree with the section below it, and nothing is shown twice.
+          */}
+          <section>
+            <h2 style={sectionHeading}>Where Kongila stands</h2>
+            <div style={{
+              display: 'grid', gap: 12,
+              gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))'
+            }}>
+              {headline.map(kpi => (
+                <HeadlineTile key={kpi.key} kpi={kpi} onNavigate={onNavigate} />
+              ))}
+            </div>
+          </section>
+
+          {secondary.map(group => (
             <section key={group.id}>
               <h2 style={sectionHeading}>{group.label}</h2>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 10 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
                 {group.kpis.map(kpi => (
                   <KpiTile key={kpi.key} kpi={kpi} onNavigate={onNavigate} />
                 ))}
@@ -175,7 +195,20 @@ export default function AdminDashboard({
             </section>
           ))}
 
-          {/* ── Where work is piled up ─────────────────────────────── */}
+          {/*
+            Two pipelines, and deliberately not one.
+
+            A candidate's journey and a client's request are different
+            records with different lifecycles: a candidate is vetted once
+            and may sit available for months, while a request moves through
+            sourcing to an offer. Drawing them as a single funnel would
+            imply every registration flows into a placement, which is
+            neither true nor measurable from counts.
+
+            Each is a snapshot of where records sit now, not a conversion
+            rate — that would claim rows moved through these stages, and
+            knowing that needs per-row history nobody keeps.
+          */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(330px, 1fr))', gap: 18 }}>
             <Funnel
               title="Hiring"
@@ -191,7 +224,12 @@ export default function AdminDashboard({
             />
           </div>
 
-          {/* ── What has been happening ────────────────────────────── */}
+          {/*
+            What has been happening, over the period chosen above.
+
+            Real timestamps counted into buckets. No smoothing, no
+            projection, and no filled gaps: a quiet week should look quiet.
+          */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(330px, 1fr))', gap: 18 }}>
             <Trend title="Hiring requests raised" points={requestTrend} />
             <Trend title="Talent registered" points={talentTrend} />
@@ -212,12 +250,21 @@ export default function AdminDashboard({
 
           {/* The existing trail and console, kept and given room rather
               than rebuilt. They were in cramped scroll boxes. */}
-          {renderAuditTrail && (
-            <section>
-              <h2 style={sectionHeading}>Recent activity</h2>
-              {renderAuditTrail()}
-            </section>
-          )}
+          {/*
+            The activity feed.
+            
+            This was a render prop handing back an unfiltered scroll box of
+            the thirty most recent entries. It now filters by what the entry
+            was about and by the period chosen at the top of the page, and
+            every chip carries how many entries are behind it, so a filter
+            that would show nothing says so before it is clicked.
+          */}
+          <ActivityFeed
+            entries={auditLogs}
+            period={period}
+            now={now}
+            onOpenFullLog={() => onNavigate('audit')}
+          />
 
           {renderAgentConsole && agentLogs.length > 0 && (
             <section>
@@ -238,94 +285,163 @@ const KIND_LABELS: Record<string, string> = {
   interview: 'Interviews', contract: 'Contracts', support: 'Support'
 };
 
-function AttentionCentre({ items, counts, onNavigate, everLoaded }: {
-  items: AttentionItem[];
-  counts: Record<string, number>;
-  onNavigate: (tab: string, query?: Record<string, string>) => void;
-  everLoaded: boolean;
+/**
+ * One of the four that lead the page.
+ *
+ * Larger than a KpiTile and nothing else different: same data, same route
+ * through to the work. The size is the hierarchy — if these needed a
+ * colour or a border to stand out, the layout would not be doing its job.
+ */
+/**
+ * Who did what, most recent first.
+ *
+ * Only entries the trail actually holds. The counts on the chips come from
+ * the same set the list is drawn from, so a chip reading 4 cannot open on
+ * an empty list.
+ */
+function ActivityFeed({ entries, period, now, onOpenFullLog }: {
+  entries: any[];
+  period: Period;
+  now: Date;
+  onOpenFullLog: () => void;
 }) {
-  const [kind, setKind] = useState<string>('all');
-  const [showAll, setShowAll] = useState(false);
+  const [kind, setKind] = useState('');
+  const [scoped, setScoped] = useState(true);
 
-  const shown = kind === 'all' ? items : items.filter(item => item.kind === kind);
-  const visible = showAll ? shown : shown.slice(0, 8);
-
-  if (items.length === 0) {
-    return (
-      <section style={{ ...panel, borderColor: everLoaded ? 'rgba(16,185,129,0.3)' : 'var(--border-glass)' }}>
-        <h2 style={{ margin: 0, fontSize: 16, fontWeight: 800, color: 'var(--text-primary)' }}>
-          Needs attention
-        </h2>
-        <p style={{ margin: '8px 0 0', fontSize: 13.5, color: 'var(--text-secondary)', lineHeight: 1.7 }}>
-          {everLoaded
-            ? 'Nothing is overdue, unassigned or waiting on a decision. Everything in the pipeline is with somebody.'
-            : 'Nothing to show yet. Items appear here when a request goes unanswered, a candidate waits on a decision, or an offer sits in the queue.'}
-        </p>
-      </section>
-    );
-  }
+  const inPeriod = useMemo(
+    () => filterActivity(entries, scoped ? { period } : {}, now),
+    [entries, period, scoped, now]
+  );
+  const counts = useMemo(() => activityCounts(inPeriod), [inPeriod]);
+  const shown = useMemo(() => filterActivity(inPeriod, { kind }, now), [inPeriod, kind, now]);
+  const chips = ACTIVITY_KINDS.filter(entry => (counts[entry.key] || 0) > 0);
 
   return (
-    <section style={{ ...panel, borderColor: 'rgba(239,68,68,0.28)' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
-        <h2 style={{ margin: 0, fontSize: 16, fontWeight: 800, color: 'var(--text-primary)' }}>
-          Needs attention
-          <span style={{ marginLeft: 8, fontSize: 13, fontWeight: 700, color: '#EF4444' }}>
-            {items.length}
-          </span>
-        </h2>
+    <section>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
+        <h2 style={{ ...sectionHeading, margin: 0 }}>Recent activity</h2>
+        <button type="button" onClick={() => setScoped(!scoped)} style={{
+          background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+          fontSize: 12, fontWeight: 700, color: BLUE
+        }}>
+          {scoped ? 'Show all time' : 'Limit to the period above'}
+        </button>
+        <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--text-muted)' }}>
+          {shown.length} {shown.length === 1 ? 'entry' : 'entries'}
+        </span>
+      </div>
 
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          <Chip label={`All ${items.length}`} active={kind === 'all'} onClick={() => setKind('all')} />
-          {Object.entries(counts).map(([key, count]) => (
+      {chips.length > 1 && (
+        <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', margin: '10px 0 12px' }}>
+          <Chip label="All" count={inPeriod.length} active={!kind} onClick={() => setKind('')} />
+          {chips.map(entry => (
             <Chip
-              key={key}
-              label={`${KIND_LABELS[key] || key} ${count}`}
-              active={kind === key}
-              onClick={() => setKind(key)}
+              key={entry.key}
+              label={entry.label}
+              count={counts[entry.key] || 0}
+              active={kind === entry.key}
+              onClick={() => setKind(kind === entry.key ? '' : entry.key)}
             />
           ))}
         </div>
+      )}
+
+      <div style={{ ...panel, padding: 0, overflow: 'hidden' }}>
+        {shown.length === 0 ? (
+          <p style={{ margin: 0, padding: '28px 20px', textAlign: 'center', fontSize: 13, color: 'var(--text-muted)' }}>
+            Nothing recorded {scoped ? 'in this period' : 'yet'}.
+          </p>
+        ) : (
+          <div style={{ maxHeight: 420, overflowY: 'auto' }}>
+            {shown.slice(0, 60).map((entry: any, index: number) => (
+              <div key={entry.id || index} style={{
+                display: 'flex', gap: 12, padding: '12px 18px',
+                borderTop: index === 0 ? 'none' : '1px solid var(--border-glass)', fontSize: 12.5
+              }}>
+                <span style={{ color: BLUE, fontWeight: 700, flexShrink: 0, maxWidth: 190, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {entry.actor || 'Unknown'}
+                </span>
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <strong style={{ color: 'var(--text-primary)' }}>{entry.action}</strong>
+                  {entry.details ? `: ${entry.details}` : ''}
+                  <span style={{ display: 'block', fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                    {ACTIVITY_KINDS.find(k => k.key === activityKind(entry))?.label || 'Other'}
+                    {entry.timestamp ? ` · ${new Date(entry.timestamp).toLocaleString()}` : ' · time not recorded'}
+                  </span>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
-      <ul style={{ listStyle: 'none', margin: '16px 0 0', padding: 0, display: 'grid', gap: 7 }}>
-        {visible.map(item => (
-          <li key={item.id}>
-            <button
-              type="button"
-              onClick={() => onNavigate(item.tab, item.query)}
-              style={attentionRow}
-            >
-              <span style={{ minWidth: 0, flex: '1 1 260px' }}>
-                <span style={{ display: 'block', fontSize: 13.5, fontWeight: 700, color: 'var(--text-primary)' }}>
-                  {item.title}
-                </span>
-                <span style={{ display: 'block', fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
-                  {item.subject}
-                  {item.status ? ` · ${String(item.status).replace(/_/g, ' ')}` : ''}
-                  {item.owner ? ` · ${item.owner}` : ''}
-                </span>
-              </span>
-              {/* Age as a fact, not a colour. Nine kinds of item in three
-                  shades of red is a page that is entirely red. */}
-              <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
-                {ageLabel(item.ageHours) || 'no date'}
-              </span>
-            </button>
-          </li>
-        ))}
-      </ul>
-
-      {shown.length > visible.length && (
-        <button type="button" onClick={() => setShowAll(true)} style={{ ...linkButton(BLUE), marginTop: 12 }}>
-          Show the other {shown.length - visible.length}
-        </button>
+      {shown.length > 60 && (
+        <p style={{ margin: '10px 0 0', fontSize: 12, color: 'var(--text-secondary)' }}>
+          Showing the 60 most recent of {shown.length}.{' '}
+          <button type="button" onClick={onOpenFullLog} style={{
+            background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+            color: BLUE, fontWeight: 700, fontSize: 12
+          }}>
+            Open the full audit log
+          </button>
+        </p>
       )}
     </section>
   );
 }
 
-// ─── Pieces ─────────────────────────────────────────────────────────────────
+function Chip({ label, count, active, onClick }: {
+  label: string; count: number; active: boolean; onClick: () => void;
+}) {
+  return (
+    <button type="button" onClick={onClick} aria-pressed={active} style={{
+      padding: '5px 11px', borderRadius: 999, fontSize: 11.5, fontWeight: 700, cursor: 'pointer',
+      border: `1px solid ${active ? BLUE : 'var(--border-glass)'}`,
+      background: active ? 'rgba(20,85,192,0.1)' : 'var(--bg-secondary)',
+      color: active ? BLUE : 'var(--text-secondary)'
+    }}>
+      {label} <span style={{ opacity: 0.7 }}>{count}</span>
+    </button>
+  );
+}
+
+function HeadlineTile({ kpi, onNavigate }: { kpi: Kpi; onNavigate: (tab: string, query?: Record<string, string>) => void }) {
+  const clickable = Boolean(kpi.tab);
+  const warn = kpi.tone === 'warn' && (kpi.value || 0) > 0;
+  const body = (
+    <>
+      <span style={{
+        display: 'block', fontSize: 11, fontWeight: 700, letterSpacing: '0.06em',
+        textTransform: 'uppercase', color: 'var(--text-secondary)'
+      }}>
+        {kpi.label}
+      </span>
+      <span style={{
+        display: 'block', fontSize: 34, fontWeight: 850, lineHeight: 1.05, marginTop: 8,
+        color: warn ? '#B91C1C' : NAVY
+      }}>
+        {/* Null is "could not be computed", which is not zero. */}
+        {kpi.value === null ? <span style={{ fontSize: 15, color: 'var(--text-muted)' }}>Unavailable</span> : kpi.value}
+      </span>
+      {kpi.hint && (
+        <span style={{ display: 'block', fontSize: 11.5, color: 'var(--text-muted)', marginTop: 6 }}>
+          {kpi.hint}
+        </span>
+      )}
+    </>
+  );
+
+  if (!clickable) return <div style={{ ...tile, padding: '18px 20px' }}>{body}</div>;
+  return (
+    <button
+      type="button"
+      onClick={() => onNavigate(kpi.tab!, kpi.query)}
+      style={{ ...tile, padding: '18px 20px', textAlign: 'left', cursor: 'pointer', font: 'inherit' }}
+    >
+      {body}
+    </button>
+  );
+}
 
 function KpiTile({ kpi, onNavigate }: { kpi: Kpi; onNavigate: (tab: string, query?: Record<string, string>) => void }) {
   const clickable = Boolean(kpi.tab);
@@ -451,24 +567,6 @@ function Trend({ title, points }: { title: string; points: TrendPoint[] }) {
         </div>
       )}
     </section>
-  );
-}
-
-function Chip({ label, active, onClick }: any) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
-      style={{
-        border: `1px solid ${active ? BLUE : 'var(--border-glass)'}`,
-        background: active ? 'rgba(20,85,192,0.1)' : 'transparent',
-        color: active ? BLUE : 'var(--text-secondary)',
-        borderRadius: 999, padding: '4px 11px', fontSize: 11.5, fontWeight: 700, cursor: 'pointer'
-      }}
-    >
-      {label}
-    </button>
   );
 }
 

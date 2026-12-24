@@ -322,6 +322,14 @@ export const ACTION_PERMISSIONS: PermissionDefinition[] = [
     description: 'Assign skill assessments and enter scores.'
   },
   {
+    key: 'assessments.author',
+    label: 'Author assessments',
+    group: 'Talent',
+    description:
+      'Create, edit, publish and archive assessments, and manage the question bank. '
+      + 'Separate from marking: a skill assessor marks the papers, and does not rewrite them.'
+  },
+  {
     key: 'talent.manage',
     label: 'Edit candidate records',
     group: 'Talent',
@@ -445,7 +453,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<AdminRole, string[]> = {
     'view:overview', 'view:talent-pipeline', 'view:vetting', 'view:assessments', 'view:matching',
     'view:interviews', 'view:engagements', 'view:compliance', 'view:support',
     'view:notifications',
-    'talent.vet', 'talent.assess', 'talent.manage', 'interviews.manage', 'support.manage'
+    'talent.vet', 'talent.assess', 'talent.manage', 'assessments.author',
+    'interviews.manage', 'support.manage'
   ],
 
   recruiter: [
@@ -461,7 +470,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<AdminRole, string[]> = {
     'view:support', 'view:workflows',
     'view:notifications', 'view:audit',
     'view:remotan-overview', 'view:remotan-clients', 'view:remotan-talent',
-    'talent.vet', 'talent.assess', 'talent.manage', 'requests.manage', 'matching.submit',
+    'talent.vet', 'talent.assess', 'talent.manage', 'assessments.author',
+    'requests.manage', 'matching.submit',
     'interviews.manage', 'offers.approve', 'contracts.manage', 'compliance.manage',
     'support.manage'
   ],

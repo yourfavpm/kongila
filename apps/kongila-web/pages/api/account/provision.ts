@@ -3,7 +3,8 @@ import {
   getAuthenticatedUserId,
   getSupabaseClient,
   checkInvitationAcceptable,
-  markInvitationAccepted
+  markInvitationAccepted,
+  getSetting
 } from '@kongila/database';
 import { resolveClientRoleOrDefault } from '@kongila/auth';
 import { verifyInvite } from '../../../lib/inviteToken';
@@ -52,6 +53,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   if (!SELF_SERVICE_ROLES.has(String(role))) {
     return res.status(400).json({ error: 'role must be client or talent' });
+  }
+  if (!inviteToken) {
+    const flags = await getSetting<Record<string, boolean>>('feature_flags');
+    const key = role === 'talent' ? 'talent_registration' : 'client_registration';
+    if (flags?.[key] === false) {
+      return res.status(403).json({ error: `New ${role} registrations are currently paused. Contact Kongila support for assistance.` });
+    }
   }
 
   const supabase = getSupabaseClient();

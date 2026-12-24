@@ -236,3 +236,16 @@ export * from './table.ts';
 // Seeding a screen's filters from the URL, so a link from the dashboard
 // arrives filtered. Covered by queryFilters.test.ts.
 export * from './queryFilters.ts';
+
+// ─── Skill assessments ──────────────────────────────────────────────────────
+//
+// The library's figures, filters and sorting, and one assessment's
+// performance. Every figure that cannot be computed is null rather than
+// zero, and no pass rate is reported against a threshold nobody set.
+// Covered by assessments.test.ts.
+export * from './assessments.ts';
+
+// The analytics workspace: distributions, performance by assessment and by
+// role, question-level difficulty, activity over time, and the assignment
+// board. Covered by assessmentAnalytics.test.ts.
+export * from './assessmentAnalytics.ts';

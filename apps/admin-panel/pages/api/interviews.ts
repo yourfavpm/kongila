@@ -165,7 +165,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       proposedSlots: Array.isArray(row.proposed_slots) ? row.proposed_slots : [],
       confirmedSlot: row.confirmed_slot,
       revealedToTalentAt: row.revealed_to_talent_at,
+      // When the candidate answered. Without it the recorded history on an
+      // accepted interview stopped at "invitation sent", leaving out the
+      // step that actually put the interview in the diary.
+      talentRespondedAt: row.talent_responded_at,
       talentDeclineReason: row.talent_decline_reason,
+      adminOutcome: row.admin_outcome,
+      evaluationHistory: Array.isArray(row.evaluation_history) ? row.evaluation_history : [],
+      attendanceStatus: row.attendance_status || null,
+      attendanceConfirmedAt: row.attendance_confirmed_at || null,
+      attendanceConfirmedBy: row.attendance_confirmed_by || null,
       talentTimezone: row.talent_timezone,
       clientTimezone: row.client_timezone
     })));

@@ -351,6 +351,7 @@ export async function previewContractFromOffer(
     const value = (settings as any)?.[key];
     return value == null ? '' : String(value).replace(/^"|"$/g, '');
   };
+  const contractCurrency = String(offer.currency || settingText('default_currency') || 'USD').toUpperCase();
 
   const values: Record<string, string> = {
     contracting_entity: settingText('contracting_entity_name') || 'Kongila',
@@ -362,7 +363,7 @@ export async function previewContractFromOffer(
     role_title: overrides.roleTitle ?? offer.role_title ?? request?.role_title ?? '',
     start_date: longDate(startDate),
     end_date: longDate(endDate),
-    currency: 'USD',
+    currency: contractCurrency,
     rate_amount: amount(rate),
     rate_type: String(offer.payment_period || 'Monthly'),
     payment_terms: `${paymentTermsDays} days from invoice`,
@@ -479,7 +480,7 @@ export async function previewContractFromOffer(
         kongilaKeeps: line === 'placement'
           ? placementFee
           : money((clientMonthly || 0) - split.talentNet * seats),
-        currency: 'USD'
+        currency: contractCurrency
       },
 
       schedule: {
