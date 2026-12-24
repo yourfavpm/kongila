@@ -48,6 +48,10 @@ export interface AssessmentRow {
   updated_at?: string | null;
   published_at?: string | null;
   difficulty?: string | null;
+  /** Set when an edit forked a paper candidates had already sat. */
+  version?: number | null;
+  /** Per-section time limits that override the section's own. */
+  category_overrides?: { categoryId?: string; timeLimitMinutes?: number | null }[] | null;
 }
 
 export interface ResultRow {
@@ -307,7 +311,7 @@ export function popularAssessments(
 }
 
 /** The distinct values present, for a filter dropdown that offers only real options. */
-export function distinctValues(assessments: AssessmentRow[], field: keyof AssessmentRow): string[] {
+export function assessmentValues(assessments: AssessmentRow[], field: keyof AssessmentRow): string[] {
   const seen = new Set<string>();
   for (const assessment of assessments || []) {
     const value = String(assessment?.[field] ?? '').trim();

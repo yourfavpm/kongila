@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   interviewTime, placeInterview, interviewMetrics, attentionGroups, attentionCount,
-  nextAction, actionAllowed, meetingState, awaitingAttendanceRecord,
+  nextInterviewAction, actionAllowed, meetingState, awaitingAttendanceRecord,
   EMPTY_INTERVIEW_FILTERS, hasInterviewFilters, matchesInterviewFilters, sortInterviews
 } from './interviewBoard.ts';
 
@@ -141,22 +141,22 @@ test('the headline count equals what the groups hold', () => {
 // ─── The one action ──────────────────────────────────────────────────────────
 
 test('each state offers the one thing to do in it', () => {
-  assert.equal(nextAction(iv({ status: 'client_requested' }), NOW)?.key, 'send');
-  assert.equal(nextAction(iv({ status: 'held' }), NOW)?.key, 'evaluate');
-  assert.equal(nextAction(iv({ scheduledTime: at(-2) }), NOW)?.key, 'held');
-  assert.equal(nextAction(iv({ scheduledTime: at(2) }), NOW)?.key, 'join');
+  assert.equal(nextInterviewAction(iv({ status: 'client_requested' }), NOW)?.key, 'send');
+  assert.equal(nextInterviewAction(iv({ status: 'held' }), NOW)?.key, 'evaluate');
+  assert.equal(nextInterviewAction(iv({ scheduledTime: at(-2) }), NOW)?.key, 'held');
+  assert.equal(nextInterviewAction(iv({ scheduledTime: at(2) }), NOW)?.key, 'join');
 });
 
 test('a finished interview offers nothing, rather than a disabled button', () => {
-  assert.equal(nextAction(iv({ status: 'Completed' }), NOW), null);
-  assert.equal(nextAction(iv({ status: 'cancelled' }), NOW), null);
+  assert.equal(nextInterviewAction(iv({ status: 'Completed' }), NOW), null);
+  assert.equal(nextInterviewAction(iv({ status: 'cancelled' }), NOW), null);
 });
 
 test('every action that names an event names one the transition table has', () => {
   // The guard against offering a button the service would refuse.
   const states = ['client_requested', 'admin_reviewing', 'talent_countered', 'held'];
   for (const status of states) {
-    const action = nextAction(iv({ status }), NOW);
+    const action = nextInterviewAction(iv({ status }), NOW);
     if (!action?.event) continue;
     assert.equal(actionAllowed(iv({ status }), action.event), true,
       `${status} offers ${action.event}, which its stage does not allow`);
@@ -165,7 +165,7 @@ test('every action that names an event names one the transition table has', () =
 
 test('marking a passed interview held is a move the transition table permits', () => {
   const interview = iv({ scheduledTime: at(-2) });
-  const action = nextAction(interview, NOW);
+  const action = nextInterviewAction(interview, NOW);
   assert.equal(action?.event, 'complete');
   assert.equal(actionAllowed(interview, 'complete'), true);
 });

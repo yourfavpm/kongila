@@ -298,7 +298,7 @@ export async function listOperatorInvitations(): Promise<OperatorInviteResult> {
   if (error) return fail(500, `The invitations could not be read: ${error.message}`);
 
   return done(
-    (data || []).map(row => {
+    (data || []).map((row: any) => {
       const invitation = toRow(row);
       return {
         id: invitation.id,

@@ -186,7 +186,7 @@ export function daysSince(value: unknown, now: Date = new Date()): number | null
  * Deliberately carries no judgement: "94 days" and not "94 days — overdue",
  * because no target exists to be over.
  */
-export function ageLabel(value: unknown, now: Date = new Date()): string {
+export function candidateAgeLabel(value: unknown, now: Date = new Date()): string {
   const days = daysSince(value, now);
   if (days === null) return 'Date unknown';
   if (days === 0) return 'Today';

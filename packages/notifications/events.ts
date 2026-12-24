@@ -191,6 +191,8 @@ export interface NotificationContext {
   expiresIn?: string;
   candidateCount?: number;
   rateSummary?: string;
+  /** A short message from the team, shown under the body where a template uses it. */
+  note?: string;
   inviterName?: string;
   previousRole?: string;
   newRole?: string;

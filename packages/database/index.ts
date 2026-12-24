@@ -2355,6 +2355,12 @@ export * from './offerService';
 // a fallback for everything written before.
 export * from './requestActivityService';
 
+// Remote readiness: the evidence a candidate supplies for working remotely,
+// and operations' review of it. The service has been here since 15 December
+// and was never re-exported, so the four routes that import it from this
+// package found nothing and neither portal compiled.
+export * from './remoteReadinessService';
+
 // -- A client's own team ------------------------------
 // Colleagues in a client company, what each of them may do, and the
 // invitations that bring them in. The access level written at signup was

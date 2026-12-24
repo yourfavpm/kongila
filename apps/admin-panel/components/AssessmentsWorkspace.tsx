@@ -8,7 +8,7 @@ import {
 import {
   assessmentMetrics, assessmentPerformance, resultStanding, displayScore,
   matchesAssessmentFilters, sortAssessments, submissionCounts, popularAssessments,
-  distinctValues, EMPTY_ASSESSMENT_FILTERS, STANDING_LABELS,
+  assessmentValues, EMPTY_ASSESSMENT_FILTERS, STANDING_LABELS,
   scoreDistribution, performanceByAssessment, performanceByRole, activityByDay,
   filterResults, assignmentStanding, assignmentCounts, matchesAssignmentFilters,
   EMPTY_ANALYTICS_FILTERS, EMPTY_ASSIGNMENT_FILTERS, ASSIGNMENT_STANDINGS,
@@ -310,7 +310,7 @@ export default function AssessmentsWorkspace(props: AssessmentsWorkspaceProps) {
           <FilterSelect
             label="Any role" value={filters.role}
             onChange={v => { setFilters({ ...filters, role: v }); setPage(1); }}
-            options={distinctValues(assessments, 'role_targeted')}
+            options={assessmentValues(assessments, 'role_targeted')}
             hideWhenSingle
           />
           <FilterSelect
@@ -388,7 +388,7 @@ export default function AssessmentsWorkspace(props: AssessmentsWorkspaceProps) {
               })}
             </TableShell>
             <TableFooter
-              summary={pageSummary(visible.length, paged.page, PAGE_SIZE, 'assessment')}
+              summary={pageSummary(paged)}
               page={paged.page}
               pageCount={paged.pageCount}
               onPage={setPage}
@@ -758,7 +758,7 @@ export default function AssessmentsWorkspace(props: AssessmentsWorkspaceProps) {
               })}
             </TableShell>
             <TableFooter
-              summary={pageSummary(bankVisible.length, bankPaged.page, PAGE_SIZE, 'question')}
+              summary={pageSummary(bankPaged)}
               page={bankPaged.page} pageCount={bankPaged.pageCount} onPage={setBankPage}
             />
           </>
@@ -883,7 +883,7 @@ export default function AssessmentsWorkspace(props: AssessmentsWorkspaceProps) {
               })}
             </TableShell>
             <TableFooter
-              summary={pageSummary(assignmentVisible.length, assignmentPaged.page, PAGE_SIZE, 'assignment')}
+              summary={pageSummary(assignmentPaged)}
               page={assignmentPaged.page} pageCount={assignmentPaged.pageCount} onPage={setAssignmentPage}
             />
           </>
@@ -935,7 +935,7 @@ export default function AssessmentsWorkspace(props: AssessmentsWorkspaceProps) {
           <FilterSelect
             label="Any role" value={analyticsFilters.role}
             onChange={v => setAnalyticsFilters({ ...analyticsFilters, role: v })}
-            options={distinctValues(assessments, 'role_targeted')}
+            options={assessmentValues(assessments, 'role_targeted')}
           />
           <span style={{ fontSize: 12, color: FAINT, marginLeft: 'auto' }}>
             {analysed.length} sitting{analysed.length === 1 ? '' : 's'} in view

@@ -30,8 +30,8 @@ export type FilterSet = Record<string, string>;
  * ignored rather than merged, because a filter object with keys the screen
  * does not know about is a filter nobody can clear.
  */
-export function readFilters<T extends FilterSet>(empty: T, query: Record<string, unknown>): T {
-  const seeded: FilterSet = { ...empty };
+export function readFilters<T extends object>(empty: T, query: Record<string, unknown>): T {
+  const seeded: Record<string, unknown> = { ...(empty as Record<string, unknown>) };
   for (const key of Object.keys(empty)) {
     const raw = (query || {})[key];
     // Next gives an array when a parameter repeats. The first wins; a
@@ -45,7 +45,8 @@ export function readFilters<T extends FilterSet>(empty: T, query: Record<string,
 }
 
 /** Whether the URL carried anything this screen recognises as a filter. */
-export function queryHasFilters<T extends FilterSet>(empty: T, query: Record<string, unknown>): boolean {
-  const seeded = readFilters(empty, query);
-  return Object.keys(empty).some(key => seeded[key] !== empty[key]);
+export function queryHasFilters<T extends object>(empty: T, query: Record<string, unknown>): boolean {
+  const seeded = readFilters(empty, query) as Record<string, unknown>;
+  const before = empty as Record<string, unknown>;
+  return Object.keys(empty).some(key => seeded[key] !== before[key]);
 }

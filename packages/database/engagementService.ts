@@ -386,8 +386,7 @@ export async function advanceEngagementLifecycle(today?: string): Promise<{
       action: 'Start Due Engagements',
       details: `${started} engagement${started === 1 ? '' : 's'} reached their start date `
         + `on ${day}; their contracts are now active.`,
-      entityType: 'contract',
-      entityId: null
+      entityType: 'contract'
     });
   }
 

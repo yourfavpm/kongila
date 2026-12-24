@@ -31,7 +31,7 @@ export function buildInviteLink(invitation: InvitationRow): string {
   const ttlDays = Math.max(1, daysUntilExpiry(invitation));
   const token = signInvite(
     {
-      orgId: invitation.organizationId,
+      orgId: String(invitation.organizationId || ''),
       email: invitation.email,
       permissionLevel: invitation.role,
       name: invitation.name || '',

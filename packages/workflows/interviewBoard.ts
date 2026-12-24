@@ -8,7 +8,7 @@
  *   Which need attention?                attentionGroups
  *   What is happening next?              sortInterviews('soonest')
  *   Which held but need a decision?      the 'evaluation' group
- *   What should I do now?                nextAction
+ *   What should I do now?                nextInterviewAction
  *
  * The stage vocabulary and the transitions are not redefined here. They
  * live in ./interviews.ts, which owns the only legal moves, so a board that
@@ -236,7 +236,7 @@ export interface Action {
  * Each entry carrying an event means `interviewTransition` can be asked
  * whether the move is legal before the button is drawn.
  */
-export function nextAction(interview: any, now: number = Date.now()): Action | null {
+export function nextInterviewAction(interview: any, now: number = Date.now()): Action | null {
   const { lane, stage } = placeInterview(interview, now);
   if (lane === 'closed' || lane === 'completed') return null;
 

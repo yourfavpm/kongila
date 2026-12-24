@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  candidateStanding, TALENT_STANDINGS, stageProgress, daysSince, ageLabel,
+  candidateStanding, TALENT_STANDINGS, stageProgress, daysSince, candidateAgeLabel,
   talentMetrics, EMPTY_TALENT_FILTERS, hasTalentFilters, matchesTalentFilters,
   sortTalents, distinctTalentValues, talentsToCsv, talentCsvFileName
 } from './talent.ts';
@@ -105,19 +105,19 @@ test('stage matching ignores case', () => {
 test('age is counted in whole days', () => {
   const now = new Date('2026-12-22T12:00:00Z');
   assert.equal(daysSince('2026-12-20T12:00:00Z', now), 2);
-  assert.equal(ageLabel('2026-12-21T12:00:00Z', now), '1 day');
-  assert.equal(ageLabel('2026-12-22T01:00:00Z', now), 'Today');
+  assert.equal(candidateAgeLabel('2026-12-21T12:00:00Z', now), '1 day');
+  assert.equal(candidateAgeLabel('2026-12-22T01:00:00Z', now), 'Today');
 });
 
 test('an unparseable or future date gives null rather than a number', () => {
   const now = new Date('2026-12-22T12:00:00Z');
   assert.equal(daysSince('not a date', now), null);
   assert.equal(daysSince('2027-01-01T00:00:00Z', now), null);
-  assert.equal(ageLabel(undefined, now), 'Date unknown');
+  assert.equal(candidateAgeLabel(undefined, now), 'Date unknown');
 });
 
 test('age carries no verdict — it never says overdue, because no target exists', () => {
-  const label = ageLabel('2026-01-01T00:00:00Z', new Date('2026-12-22T12:00:00Z'));
+  const label = candidateAgeLabel('2026-01-01T00:00:00Z', new Date('2026-12-22T12:00:00Z'));
   assert.match(label, /^\d+ days$/);
 });
 

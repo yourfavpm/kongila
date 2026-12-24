@@ -154,7 +154,7 @@ async function attachEmails(supabase: any, rows: any[]): Promise<any[]> {
     return rows;
   }
 
-  const byId = new Map((data || []).map((user: any) => [String(user.id), user]));
+  const byId = new Map<string, any>((data || []).map((user: any) => [String(user.id), user]));
   return rows.map(row => {
     const user = byId.get(String(row.userId || ''));
     return {

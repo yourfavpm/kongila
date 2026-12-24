@@ -99,7 +99,7 @@ function whenExact(value?: string | null): string {
 }
 
 function money(amount?: number | null, currency?: string | null): string {
-  if (amount == null || amount === '') return '—';
+  if (amount == null || String(amount).trim() === '') return '—';
   const value = Number(amount);
   if (!Number.isFinite(value)) return '—';
   return `${currency || ''} ${value.toLocaleString()}`.trim();

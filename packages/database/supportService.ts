@@ -220,8 +220,8 @@ export async function listTickets(actor: Actor): Promise<SupportResult> {
     const hours = Number(targets?.[ticket.priority] ?? targets?.Low ?? 48);
     const dueAt = new Date(new Date(ticket.createdAt).getTime() + hours * 60 * 60 * 1000).toISOString();
     const firstReply = mappedMessages
-      .filter(message => message.ticketId === ticket.id && message.isSupport)
-      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())[0];
+      .filter((message: any) => message.ticketId === ticket.id && message.isSupport)
+      .sort((a: any, b: any) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())[0];
     const responseAt = firstReply?.createdAt || null;
     const elapsed = responseAt ? new Date(responseAt).getTime() : now;
     const slaState = responseAt ? (elapsed <= new Date(dueAt).getTime() ? 'met' : 'breached')

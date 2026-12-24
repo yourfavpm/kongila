@@ -264,7 +264,7 @@ export async function getTeam(actor: Actor): Promise<TeamResult> {
     return fail(500, 'Could not read your team.');
   }
 
-  const userIds = (profiles || []).map(p => p.user_id).filter(Boolean).map(String);
+  const userIds = (profiles || []).map((p: any) => p.user_id).filter(Boolean).map(String);
   const { data: users } = userIds.length
     ? await supabase.from('users').select('id, name, email, status').in('id', userIds)
     : { data: [] as any[] };
@@ -273,8 +273,8 @@ export async function getTeam(actor: Actor): Promise<TeamResult> {
   for (const user of users || []) userById.set(String(user.id), user);
 
   const members: TeamMember[] = (profiles || [])
-    .filter(p => p.user_id)
-    .map(p => {
+    .filter((p: any) => p.user_id)
+    .map((p: any) => {
       const user = userById.get(String(p.user_id));
       return {
         userId: String(p.user_id),
@@ -339,7 +339,7 @@ export async function getTeam(actor: Actor): Promise<TeamResult> {
         ? `Invitations are not set up on this database yet. Run ${MIGRATION}.`
         : 'The list of pending invitations could not be read.';
     } else {
-      invitations = (rows || []).map(row => {
+      invitations = (rows || []).map((row: any) => {
         const invitation = toInvitationRow(row);
         const inviter = invitation.invitedByUserId
           ? userById.get(String(invitation.invitedByUserId))
@@ -408,7 +408,11 @@ export async function createInvitation(
   draft: InvitationDraft
 ): Promise<TeamResult<{ invitation: InvitationRow; organizationName: string | null }>> {
   const gate = await requireTeamPermission(actor, 'team.manage');
-  if (!gate.ok) return gate;
+  // A refusal carries no data, so forward it in this function’s own result
+  // shape. Returning `gate` hands back a Membership-shaped result from a
+  // function that promises an invitation, which is the shape mismatch the
+  // build reports — on the path where there is no data either way.
+  if (!gate.ok) return { ok: false, status: gate.status, error: gate.error };
   const me = gate.data!;
 
   const email = normalizeInviteEmail(draft.email);
@@ -431,8 +435,8 @@ export async function createInvitation(
     .eq('organization_id', me.organizationId);
 
   const memberIds = (memberProfiles || [])
-    .filter(p => !p.removed_at)
-    .map(p => p.user_id)
+    .filter((p: any) => !p.removed_at)
+    .map((p: any) => p.user_id)
     .filter(Boolean)
     .map(String);
   const { data: memberUsers } = memberIds.length
@@ -449,7 +453,7 @@ export async function createInvitation(
     { email, role },
     {
       existing: (existingRows || []).map(toInvitationRow),
-      memberEmails: (memberUsers || []).map(u => u.email).filter(Boolean),
+      memberEmails: (memberUsers || []).map((u: any) => u.email).filter(Boolean),
       validRoles: CLIENT_ROLES
     }
   );
@@ -510,7 +514,11 @@ export async function prepareResend(
   invitationId: string
 ): Promise<TeamResult<{ invitation: InvitationRow; organizationName: string | null }>> {
   const gate = await requireTeamPermission(actor, 'team.manage');
-  if (!gate.ok) return gate;
+  // A refusal carries no data, so forward it in this function’s own result
+  // shape. Returning `gate` hands back a Membership-shaped result from a
+  // function that promises an invitation, which is the shape mismatch the
+  // build reports — on the path where there is no data either way.
+  if (!gate.ok) return { ok: false, status: gate.status, error: gate.error };
   const me = gate.data!;
 
   const supabase = getSupabaseClient();

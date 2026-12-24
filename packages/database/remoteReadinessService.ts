@@ -119,7 +119,7 @@ export async function requestRemoteReadinessEvidence(
   const warnings: string[] = [];
   if (row.user_id) {
     const sent = await notifyUsers(String(row.user_id), 'remote_readiness_requested', {
-      name: row.full_name,
+      recipientName: row.full_name,
       note: note || undefined,
       actionUrl: talentPortalUrl('/?tab=vetting')
     });
@@ -305,7 +305,7 @@ export async function reviewRemoteReadinessEvidence(
       .join('\n');
 
     const sent = await notifyUsers(String(row.user_id), 'remote_readiness_changes_requested', {
-      name: row.full_name,
+      recipientName: row.full_name,
       feedback: [reasons, String(input.summary || '').trim()].filter(Boolean).join('\n\n'),
       actionUrl: talentPortalUrl('/?tab=vetting')
     });

@@ -572,13 +572,13 @@ export default function MyCompanyPanel({
           inviteResult={inviteResult}
           onInvite={handleInvite}
           onRetry={loadTeam}
-          onSetRole={(userId, role) =>
+          onSetRole={(userId: string, role: string) =>
             mutateTeam(`role:${userId}`, '/api/company/team', {
               method: 'PATCH',
               body: JSON.stringify({ userId, role })
             })
           }
-          onRemove={(userId, label) => {
+          onRemove={(userId: string, label: string) => {
             if (!window.confirm(
               `Remove ${label} from ${organization.name || 'the company'}?\n\n`
               + 'They keep their sign-in but will not be able to reach this account. '
@@ -589,7 +589,7 @@ export default function MyCompanyPanel({
               body: JSON.stringify({ userId })
             });
           }}
-          onTransfer={(userId, label) => {
+          onTransfer={(userId: string, label: string) => {
             if (!window.confirm(
               `Hand the ${organization.name || 'company'} account to ${label}?\n\n`
               + 'They become its primary contact. You stay an administrator, but only they '
@@ -600,13 +600,13 @@ export default function MyCompanyPanel({
               body: JSON.stringify({ action: 'transfer', userId })
             });
           }}
-          onResend={(id) =>
+          onResend={(id: string) =>
             mutateTeam(`resend:${id}`, '/api/company/invite', {
               method: 'POST',
               body: JSON.stringify({ action: 'resend', invitationId: id })
             }, (body) => setInviteResult(body))
           }
-          onRevoke={(id, email) => {
+          onRevoke={(id: string, email: string) => {
             if (!window.confirm(
               `Withdraw the invitation to ${email}?\n\nTheir link stops working immediately.`
             )) return;

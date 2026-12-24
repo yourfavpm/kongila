@@ -166,12 +166,12 @@ export function MetricRow({ metrics, activeKey, onPick, minWidth = 150 }: {
       display: 'grid', gap: 10, marginBottom: 18,
       gridTemplateColumns: `repeat(auto-fit, minmax(${minWidth}px, 1fr))`
     }}>
-      {metrics.map(metric => (
+      {metrics.map(({ key, ...rest }) => (
         <MetricTile
-          key={metric.key}
-          {...metric}
-          active={!metric.readOnly && activeKey === metric.key}
-          onClick={onPick && !metric.readOnly ? () => onPick(metric.key) : undefined}
+          key={key}
+          {...rest}
+          active={!rest.readOnly && activeKey === key}
+          onClick={onPick && !rest.readOnly ? () => onPick(key) : undefined}
         />
       ))}
     </div>
@@ -198,7 +198,7 @@ export function FilterBar({ children }: { children: React.ReactNode }) {
  */
 export function FilterSelect({ label, value, onChange, options, extra, maxWidth = 200, hideWhenSingle }: {
   label: string;
-  value: string;
+  value?: string;
   onChange: (value: string) => void;
   options: Array<string | { value: string; label: string }>;
   /** An option that is not a data value, such as "Unassigned". */
@@ -209,7 +209,7 @@ export function FilterSelect({ label, value, onChange, options, extra, maxWidth 
   if (hideWhenSingle && options.length < 2) return null;
   return (
     <select
-      value={value}
+      value={value ?? ''}
       onChange={event => onChange(event.target.value)}
       aria-label={label}
       style={{ ...input, width: 'auto', maxWidth }}

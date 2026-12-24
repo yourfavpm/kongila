@@ -80,9 +80,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     ? await supabase.from('organizations').select('id, name').in('id', organizationIds)
     : { data: [] as any[] };
 
-  const organizationByUser = new Map((clients || []).map((client: any) =>
+  const organizationByUser = new Map<string, string>((clients || []).map((client: any) =>
     [String(client.user_id), String(client.organization_id || '')]));
-  const organizationName = new Map((organizations || []).map((organization: any) =>
+  const organizationName = new Map<string, string>((organizations || []).map((organization: any) =>
     [String(organization.id), String(organization.name || '')]));
 
   res.setHeader('Cache-Control', 'private, no-store');

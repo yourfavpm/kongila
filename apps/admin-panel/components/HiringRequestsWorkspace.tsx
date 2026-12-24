@@ -352,7 +352,8 @@ export default function HiringRequestsWorkspace({
         <MetricStrip
           metrics={metrics}
           active={filters}
-          onPick={metric => setFilters(filtersForMetric(metric))}
+          onPick={(metric: string) =>
+            setFilters(filtersForMetric(metric as Parameters<typeof filtersForMetric>[0]))}
         />
 
         <FilterBar
