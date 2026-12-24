@@ -102,6 +102,26 @@ const KEYWORD_FALLBACK: Array<[RegExp, string]> = [
  * have, and the Interviews badge was permanently zero while notifications
  * piled up behind it. A portal whose names differ passes its own map.
  */
+export function sectionForNotification(
+  notification: any,
+  aliases: Record<string, string> = MODULE_ALIASES
+): string | undefined {
+  const moduleType = notification?.module ?? notification?.module_type ?? notification?.moduleType;
+  const section = moduleType ? aliases[String(moduleType)] : undefined;
+  if (section) return section;
+
+  const text = `${notification?.title || ''} ${notification?.message || ''}`;
+  const guessed = KEYWORD_FALLBACK.find(([pattern]) => pattern.test(text))?.[1];
+  if (!guessed) return undefined;
+
+  // The fallback guesses in the default vocabulary, so it is translated too.
+  // Without this an older row with no module_type counted against the wrong
+  // id on any portal using its own names.
+  if (aliases === MODULE_ALIASES) return guessed;
+  const canonical = FALLBACK_TO_MODULE[guessed];
+  return canonical ? aliases[canonical] : undefined;
+}
+
 export function countUnreadByModule(
   notifications: any[] | null | undefined,
   aliases: Record<string, string> = MODULE_ALIASES
@@ -110,25 +130,48 @@ export function countUnreadByModule(
 
   for (const notification of notifications || []) {
     if (!isUnreadNotification(notification)) continue;
-
-    const moduleType = notification.module ?? notification.module_type ?? notification.moduleType;
-    let section = moduleType ? aliases[String(moduleType)] : undefined;
-
-    if (!section) {
-      const text = `${notification.title || ''} ${notification.message || ''}`;
-      const guessed = KEYWORD_FALLBACK.find(([pattern]) => pattern.test(text))?.[1];
-      // The fallback guesses in the default vocabulary, so it is translated
-      // too. Without this an older row with no module_type counted against
-      // the wrong id on any portal using its own names.
-      section = guessed
-        ? (aliases === MODULE_ALIASES ? guessed : (FALLBACK_TO_MODULE[guessed] ? aliases[FALLBACK_TO_MODULE[guessed]] : undefined))
-        : undefined;
-    }
-
+    const section = sectionForNotification(notification, aliases);
     if (section) counts[section] = (counts[section] || 0) + 1;
   }
 
   return counts;
+}
+
+/**
+ * The unread notifications a section is answerable for.
+ *
+ * Nothing ever marked a notification read except the "Mark all as read"
+ * button on the notifications screen itself. Opening the screen a
+ * notification was about — the interview it announced, the shortlist it
+ * pointed at — cleared nothing, so a badge only ever counted up. Seventeen
+ * beside Interviews after reading every one of them is the badge working
+ * exactly as it was built, which is the problem.
+ *
+ * Reading the section is what reading the notification means, so the portal
+ * calls this when a section opens and marks what comes back.
+ *
+ * `viewerId` is checked when a notification carries a user id, so a stray
+ * row belonging to somebody else is never cleared on their behalf.
+ */
+export function unreadNotificationIdsForSection(
+  notifications: any[] | null | undefined,
+  section: string,
+  aliases: Record<string, string> = MODULE_ALIASES,
+  viewerId?: string | null
+): string[] {
+  if (!section) return [];
+
+  return (notifications || [])
+    .filter(notification => {
+      if (!isUnreadNotification(notification)) return false;
+      if (viewerId) {
+        const owner = notification?.userId ?? notification?.user_id;
+        if (owner && String(owner) !== String(viewerId)) return false;
+      }
+      return sectionForNotification(notification, aliases) === section;
+    })
+    .map(notification => String(notification.id))
+    .filter(Boolean);
 }
 
 /** Exposed so a portal can start from the default naming and adjust it. */

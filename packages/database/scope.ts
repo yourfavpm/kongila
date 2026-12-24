@@ -29,6 +29,19 @@ export interface RequestActor {
    * and candidates, who are scoped by ownership rather than by permission.
    */
   permissions?: string[];
+  /**
+   * The same, for a client acting inside their own company's account.
+   *
+   * client_profiles.permission_level has been written since team invitations
+   * existed and read by nothing. Resolved in getRequestUser alongside
+   * `permissions`, so the snapshot a colleague gets reflects the access
+   * level they were invited at rather than everything the company can see.
+   * Empty for operators and candidates.
+   */
+  clientRole?: string | null;
+  clientPermissions?: string[];
+  /** True for the one member who holds the company account. */
+  isPrimaryContact?: boolean;
 }
 
 const EMPTY: any[] = [];
@@ -105,7 +118,7 @@ const TALENT_PRIVATE_FIELDS = [
 const CONTRACT_SHARED_FIELDS = [
   'id', 'offerId', 'matchId', 'requestId', 'reference_number', 'referenceNumber',
   'clientId', 'clientName', 'talentId', 'talentName',
-  'serviceType', 'roleTitle', 'role', 'engagementModel', 'rateType',
+  'serviceType', 'roleTitle', 'role', 'engagementModel', 'rateType', 'paymentPeriod', 'currency',
   'startDate', 'endDate', 'status', 'signedAt', 'createdAt',
   'rating', 'qualityOfWork', 'communication', 'timeliness',
   'performanceScore', 'terminationReason'
@@ -299,9 +312,17 @@ function normaliseRole(role: unknown): string {
  */
 function scopeForTalentManager(db: any, actor: RequestActor): any {
   const allTalents = arr(db.talents);
+  // Theirs, plus anyone nobody is looking after yet.
+  //
+  // This filtered strictly on ownership, which the comment above has always
+  // said it should not: a candidate with no talent manager was invisible to
+  // every talent manager, so nobody could pick up a new applicant and the
+  // only way one got assigned was somebody in operations noticing. A new
+  // applicant sitting unseen is worse than one seen by two people.
   const mine = allTalents.filter((t: any) => {
-    const owner = t?.talentManagerId ? String(t.talentManagerId) : null;
-    return owner === String(actor.userId);
+    const owner = t?.talentManagerId ?? t?.talent_manager_id;
+    if (!owner) return true;
+    return String(owner) === String(actor.userId);
   });
   const mineIds = new Set(mine.map((t: any) => String(t.id)));
   const keep = (id: unknown) => mineIds.has(String(id));
@@ -417,6 +438,187 @@ function scopeForAccountManager(db: any, actor: RequestActor): any {
   };
 }
 
+/**
+ * A recruiter's view: every candidate, and nothing about clients.
+ *
+ * The job is supply. They need to see everybody on the platform, assigned or
+ * not, because finding people nobody is looking after is the point — so
+ * unlike a talent manager this is not narrowed by ownership.
+ *
+ * What they do not get is the client side. A hiring request is visible,
+ * because sourcing against it is the work, but the organisation behind it,
+ * its contacts, its contracts and its invoices are not. Knowing a role needs
+ * filling does not require knowing who is paying for it.
+ */
+function scopeForRecruiter(db: any, actor: RequestActor): any {
+  const conversations = arr(db.conversations).filter((c: any) =>
+    Array.isArray(c.participantIds) && c.participantIds.map(String).includes(String(actor.userId))
+  );
+  const conversationIds = idsOf(conversations);
+
+  return {
+    ...emptyShape(db),
+
+    // Every candidate, and everything hanging off them.
+    talents: arr(db.talents),
+    talentSkills: arr(db.talentSkills),
+    talentSkillAssessments: arr(db.talentSkillAssessments),
+    skillAssessmentResults: arr(db.skillAssessmentResults),
+    assessmentAssignments: arr(db.assessmentAssignments),
+    assessments: arr(db.assessments),
+    assessmentCategories: arr(db.assessmentCategories),
+    assessmentQuestions: arr(db.assessmentQuestions),
+    workSimulationTasks: arr(db.workSimulationTasks),
+    documents: arr(db.documents),
+    performanceReviews: arr(db.performanceReviews),
+
+    // What is being hired for, so they can source against it. The requests
+    // themselves, their shortlists and their interviews — not the clients.
+    clientRequests: arr(db.clientRequests),
+    matches: arr(db.matches),
+    interviews: arr(db.interviews),
+
+    supportTickets: arr(db.supportTickets).filter((t: any) => t.talentId),
+    supportMessages: arr(db.supportMessages),
+
+    users: arr(db.users),
+    conversations,
+    messages: arr(db.messages).filter((m: any) => conversationIds.has(String(m.conversationId))),
+    notifications: arr(db.notifications).filter((n: any) => String(n.userId) === String(actor.userId)),
+    platformSettings: arr(db.platformSettings),
+    tagDictionary: arr(db.tagDictionary)
+  };
+}
+
+/**
+ * Everything a candidate record holds that finance has no business reading.
+ *
+ * A payout names a person, so finance cannot work without candidates at all.
+ * What it can work without is everything that makes a candidate record a
+ * candidate record: how they were graded, what an interviewer thought of
+ * them, their CV, their identity documents.
+ *
+ * Name, country, the engagement and the money. Nothing else.
+ */
+function talentForFinance(talent: any) {
+  if (!talent) return talent;
+  return {
+    id: talent.id,
+    name: talent.name ?? talent.fullName ?? talent.full_name ?? null,
+    fullName: talent.fullName ?? talent.full_name ?? talent.name ?? null,
+    country: talent.country ?? null,
+    currency: talent.currency ?? null,
+    status: talent.status ?? null,
+    // Enough to tell two placements apart on an invoice line.
+    primaryRole: talent.primaryRole ?? talent.primary_role ?? null
+  };
+}
+
+/**
+ * Finance: the money, and only as much of a person as a payment needs.
+ *
+ * This role used to fall through to the whole database. Its permissions say
+ * "no candidate profiles" and it received every one of them, with vetting
+ * grades, interview feedback, assessment results and identity documents
+ * attached.
+ *
+ * Contracts, invoices, payments, payouts and payroll in full, because that
+ * is the job. Candidates through talentForFinance above. Vetting,
+ * assessments, matches and interviews not at all — none of them is a fact
+ * about what anyone is owed.
+ */
+function scopeForFinance(db: any, actor: RequestActor): any {
+  const conversations = arr(db.conversations).filter((c: any) =>
+    Array.isArray(c.participantIds) && c.participantIds.map(String).includes(String(actor.userId))
+  );
+  const conversationIds = idsOf(conversations);
+
+  return {
+    ...emptyShape(db),
+
+    contracts: arr(db.contracts),
+    invoices: arr(db.invoices),
+    payments: arr(db.payments),
+    talentPayouts: arr(db.talentPayouts),
+    payrollRuns: arr(db.payrollRuns),
+    assignments: arr(db.assignments),
+    feeRules: arr(db.feeRules),
+    billingTerms: arr(db.billingTerms),
+
+    // Who is being paid and who is being billed, at the level a payment
+    // needs and no further.
+    talents: arr(db.talents).map(talentForFinance),
+    organizations: arr(db.organizations),
+    clientProfiles: arr(db.clientProfiles),
+    users: arr(db.users),
+
+    conversations,
+    messages: arr(db.messages).filter((m: any) => conversationIds.has(String(m.conversationId))),
+    notifications: arr(db.notifications).filter((n: any) => String(n.userId) === String(actor.userId)),
+    platformSettings: arr(db.platformSettings),
+    tagDictionary: arr(db.tagDictionary)
+  };
+}
+
+/**
+ * A skill assessor: the work in front of them, and nothing else.
+ *
+ * Named by VETTING_STAGES as responsible for stage one, and until the roles
+ * were settled it could not exist as a role at all. It then fell through to
+ * the whole database — every client, contract, invoice and interview — for a
+ * job that is marking assessments.
+ *
+ * The candidates they are marking, those candidates' assessments, and the
+ * bank of questions. No clients, no money, no interviews.
+ */
+function scopeForSkillAssessor(db: any, actor: RequestActor): any {
+  const assignedTalentIds = new Set<string>([
+    ...arr(db.talentSkillAssessments)
+      .filter((row: any) => {
+        const assessor = row?.assessorId ?? row?.assessor_id ?? row?.markedById ?? row?.marked_by_id;
+        // Unmarked work is everyone's: an assessment waiting for a mark with
+        // nobody named on it is exactly what this role exists to pick up.
+        return !assessor || String(assessor) === String(actor.userId);
+      })
+      .map((row: any) => String(row.talentId ?? row.talent_id)),
+    ...arr(db.assessmentAssignments)
+      .filter((row: any) => {
+        const assessor = row?.assessorId ?? row?.assessor_id;
+        return !assessor || String(assessor) === String(actor.userId);
+      })
+      .map((row: any) => String(row.talentId ?? row.talent_id))
+  ].filter(Boolean));
+
+  const keep = (id: unknown) => assignedTalentIds.has(String(id));
+  const conversations = arr(db.conversations).filter((c: any) =>
+    Array.isArray(c.participantIds) && c.participantIds.map(String).includes(String(actor.userId))
+  );
+  const conversationIds = idsOf(conversations);
+
+  return {
+    ...emptyShape(db),
+
+    talents: arr(db.talents).filter((t: any) => keep(t.id)),
+    talentSkills: arr(db.talentSkills).filter((r: any) => keep(r.talentId ?? r.talent_id)),
+    talentSkillAssessments: arr(db.talentSkillAssessments).filter((r: any) => keep(r.talentId ?? r.talent_id)),
+    skillAssessmentResults: arr(db.skillAssessmentResults).filter((r: any) => keep(r.talentId ?? r.talent_id)),
+    assessmentAssignments: arr(db.assessmentAssignments).filter((r: any) => keep(r.talentId ?? r.talent_id)),
+    workSimulationTasks: arr(db.workSimulationTasks).filter((r: any) => keep(r.talentId ?? r.talent_id)),
+
+    // The bank itself, which is not about any one candidate.
+    assessments: arr(db.assessments),
+    assessmentCategories: arr(db.assessmentCategories),
+    assessmentQuestions: arr(db.assessmentQuestions),
+
+    users: arr(db.users),
+    conversations,
+    messages: arr(db.messages).filter((m: any) => conversationIds.has(String(m.conversationId))),
+    notifications: arr(db.notifications).filter((n: any) => String(n.userId) === String(actor.userId)),
+    platformSettings: arr(db.platformSettings),
+    tagDictionary: arr(db.tagDictionary)
+  };
+}
+
 export function scopeDbForUser(db: any, actor: RequestActor): any {
   if (!db) return db;
   if (actor.kind === 'admin') {
@@ -424,7 +626,18 @@ export function scopeDbForUser(db: any, actor: RequestActor): any {
     if (SEES_EVERYTHING.has(role)) return db;
     if (role === 'talent_manager') return scopeForTalentManager(db, actor);
     if (role === 'account_manager') return scopeForAccountManager(db, actor);
-    return db;
+    if (role === 'recruiter') return scopeForRecruiter(db, actor);
+    if (role === 'finance') return scopeForFinance(db, actor);
+    if (role === 'skill_assessor') return scopeForSkillAssessor(db, actor);
+    // A role nobody has written a scope for sees nothing, rather than
+    // everything. finance and skill_assessor used to land on the `return db`
+    // that was here: a finance operator received every candidate profile,
+    // every vetting score and every interview, and a skill assessor received
+    // every client, contract and invoice. Their permissions hid the tabs;
+    // the data behind them was never cut. Failing closed is the only safe
+    // direction for a list that will be added to.
+    console.warn(`[scope] no scope defined for admin role "${role}"`);
+    return emptyShape(db);
   }
   if (actor.kind === 'talent') return scopeForTalent(db, actor);
   if (actor.kind === 'client') return scopeForClient(db, actor);
@@ -614,7 +827,7 @@ function scopeForClient(db: any, actor: RequestActor) {
     .map(redactTalentForClient);
   const visibleTalentUserIds = new Set<string>(); // talents expose no userId, so none
 
-  return {
+  const scoped: any = {
     ...emptyShape(db),
 
     talents: visibleTalents,
@@ -653,6 +866,49 @@ function scopeForClient(db: any, actor: RequestActor) {
     platformSettings: arr(db.platformSettings),
     tagDictionary: arr(db.tagDictionary)
   };
+
+  return redactForClientRole(scoped, actor);
+}
+
+/**
+ * Cuts a client's snapshot down to what their own access level covers.
+ *
+ * scopeForClient answers "does this row belong to this company". This answers
+ * "may this colleague see it". They are different questions, and only the
+ * first was ever asked: a colleague invited as Billing Only received every
+ * candidate profile, shortlist, interview and rate the company had, because
+ * the snapshot was built per organisation and the access level was read by
+ * nothing.
+ *
+ * A table whose permission is missing comes back empty rather than absent,
+ * so no screen hits `undefined.map` on the way to being hidden.
+ */
+const CLIENT_TABLE_PERMISSIONS: Record<string, string> = {
+  clientRequests: 'view:requests',
+  requestActivityLogs: 'view:requests',
+  rehireRequests: 'view:requests',
+  matches: 'view:radar',
+  talents: 'view:radar',
+  interviews: 'view:scheduling',
+  contracts: 'view:contracts',
+  invoices: 'view:billing',
+  payments: 'view:billing',
+  conversations: 'view:messaging',
+  messages: 'view:messaging'
+};
+
+function redactForClientRole(scoped: any, actor: RequestActor): any {
+  const permissions = actor.clientPermissions;
+  // Absent or empty means the caller predates this resolution, not that they
+  // hold nothing. Emptying the snapshot on that reading would blank the
+  // portal for every signed-in client the moment this shipped.
+  if (!Array.isArray(permissions) || permissions.length === 0) return scoped;
+
+  const out = { ...scoped };
+  for (const [table, permission] of Object.entries(CLIENT_TABLE_PERMISSIONS)) {
+    if (!permissions.includes(permission)) out[table] = EMPTY;
+  }
+  return out;
 }
 
 /**

@@ -26,7 +26,8 @@ export const SETTING_DEFAULTS: Record<string, any> = {
   interview_late_change_hours: 4,
   interview_default_duration_minutes: 60,
   reminder_hours_before: [24, 1],
-  support_sla_hours: { High: 4, Medium: 24, Low: 48 }
+  support_sla_hours: { High: 4, Medium: 24, Low: 48 },
+  feature_flags: { talent_registration: true, client_registration: true }
 };
 
 /**
@@ -94,8 +95,18 @@ export function validateSetting(key: string, value: any): string | null {
 
     case 'reminder_hours_before': {
       if (!Array.isArray(value)) return 'Expected a list of hours, for example [24, 1].';
-      if (value.some(h => !Number.isFinite(Number(h)) || Number(h) <= 0)) {
-        return 'Every reminder must be a positive number of hours before the start.';
+      if (value.some(h => !Number.isInteger(Number(h)) || Number(h) <= 0 || Number(h) > 720)) {
+        return 'Every reminder must be a whole number of hours from 1 to 720 before the start.';
+      }
+      if (new Set(value.map(Number)).size !== value.length) return 'Reminder hours must be unique.';
+      return null;
+    }
+
+    case 'support_sla_hours': {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return 'Expected response targets for High, Medium and Low priorities.';
+      for (const priority of ['High', 'Medium', 'Low']) {
+        const hours = Number(value[priority]);
+        if (!Number.isInteger(hours) || hours < 1 || hours > 720) return `${priority} priority response target must be 1 to 720 whole hours.`;
       }
       return null;
     }
@@ -109,6 +120,14 @@ export function validateSetting(key: string, value: any): string | null {
 
     case 'grade_b_deployable': {
       if (typeof value !== 'boolean') return 'Expected true or false.';
+      return null;
+    }
+
+    case 'feature_flags': {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return 'Expected a feature flag object.';
+      const allowed = ['talent_registration', 'client_registration'];
+      if (Object.keys(value).some(key => !allowed.includes(key))) return 'This feature flag is not supported.';
+      if (allowed.some(key => typeof value[key] !== 'boolean')) return 'Talent and client registration flags must be true or false.';
       return null;
     }
 

@@ -340,6 +340,11 @@ export * from './matchStatus';
 export * from './contractStatus';
 export * from './contractDocuments';
 export * from './contractUploads';
+// Where a contract has got to, as one state, derived from the two documents
+// and the row. The overview used to show contracts.status, which is
+// 'pending' for everything from "nothing attached" to "waiting on one
+// signature". Covered by contractLifecycle.test.ts.
+export * from './contractLifecycle';
 export * from './manualInvoice';
 export * from './feeRules';
 
@@ -348,3 +353,34 @@ export * from './feeRules';
 // since the table was created; nothing agreed on what those words meant, so
 // all three portals printed the raw string. Covered by offers.test.ts.
 export * from './offers';
+
+// The hiring pipeline as operations works it: the eight database statuses
+// grouped into lanes, the one SLA that actually exists, filtering, sorting
+// and the numbers across the top of the board. Covered by
+// hiringRequests.test.ts.
+export * from './hiringRequests';
+
+// The admin portal's navigation: the existing destinations grouped into the
+// order a day runs, with the permission filter and the search behind the
+// top bar. Adds no destination and removes none; adminNav.test.ts asserts
+// that against the keys from before the regroup.
+export * from './adminNav';
+
+// ─── The interview board ────────────────────────────────────────────────────
+//
+// Lanes, the attention queue, the one action for each state, and what a
+// joining room does and does not tell you. Covered by interviewBoard.test.ts.
+export * from './interviewBoard.ts';
+
+// ─── Skill assessments ──────────────────────────────────────────────────────
+//
+// What stops an assessment publishing, where each status can move to, and
+// what happens to an edit once candidates have sat it. The admin API used to
+// hold two drifting copies of these rules inline. Covered by
+// assessmentLifecycle.test.ts.
+export * from './assessmentLifecycle.ts';
+
+// The reusable question bank: where a question is used, whether an edit is
+// safe, and the snapshot a result carries so a score stays readable after
+// the shared bank moves on. Covered by questionBank.test.ts.
+export * from './questionBank.ts';

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 
 import {
   ADMIN_ROLES,
+  DEFAULT_ROLE_PERMISSIONS,
+  PERMISSION_KEYS,
   resolveRole,
   isAdminRole,
   canAccessTab,
@@ -14,10 +16,24 @@ import {
   isTalentManagerAssignable
 } from './roles.ts';
 
-test('there are six roles', () => {
-  assert.equal(ADMIN_ROLES.length, 6);
+test('the roles are the seven the platform actually has', () => {
+  // Written out rather than counted, so adding a role fails here with the
+  // name of the one that appeared. This test said six until 18 December,
+  // when `recruiter` was added along with the migration that fixed
+  // users_role_check — and counting alone would have been satisfied by
+  // deleting a role as readily as by adding one.
+  assert.deepEqual([...ADMIN_ROLES].sort(), [
+    'account_manager',
+    'finance',
+    'ops_manager',
+    'recruiter',
+    'skill_assessor',
+    'super_admin',
+    'talent_manager'
+  ]);
   assert.ok(ADMIN_ROLES.includes('finance'), 'finance must exist; the scope asks for it');
   assert.ok(ADMIN_ROLES.includes('skill_assessor'), 'skill_assessor is named by the vetting pipeline');
+  assert.ok(ADMIN_ROLES.includes('recruiter'), 'recruiter sources candidates against open requests');
 });
 
 test('the title-case duplicates resolve to the same role', () => {
@@ -128,4 +144,27 @@ test('assignability is about the job, not about being an admin', () => {
 test('normalizeRole only reshapes, it does not resolve', () => {
   assert.equal(normalizeRole(' Account-Manager '), 'account_manager');
   assert.equal(normalizeRole('Super Admin'), 'super_admin');
+});
+
+test('authoring an assessment is a separate permission from marking one', () => {
+  // A skill assessor marks papers. Until now the same permission that let
+  // them enter a score also let them rewrite the assessment, publish it and
+  // edit the shared question bank, because there was only one.
+  assert.ok(DEFAULT_ROLE_PERMISSIONS.skill_assessor.includes('talent.assess'));
+  assert.ok(!DEFAULT_ROLE_PERMISSIONS.skill_assessor.includes('assessments.author'));
+
+  // The roles that own assessment content have both.
+  for (const role of ['super_admin', 'ops_manager', 'talent_manager'] as const) {
+    assert.ok(DEFAULT_ROLE_PERMISSIONS[role].includes('assessments.author'), role);
+  }
+});
+
+test('every permission a role names is a real permission', () => {
+  // A typo in a role list is otherwise silent: the permission simply never
+  // matches, and the role quietly cannot do the thing.
+  for (const [role, keys] of Object.entries(DEFAULT_ROLE_PERMISSIONS)) {
+    for (const key of keys) {
+      assert.ok(PERMISSION_KEYS.includes(key), `${role} names "${key}", which does not exist`);
+    }
+  }
 });

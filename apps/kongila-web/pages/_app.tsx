@@ -35,12 +35,52 @@ import { ToastProvider } from '@kongila/ui';
 export default function App({ Component, pageProps }: AppProps) {
   useFocusScroll();
 
+  // The address this page should be known by, whatever address it was reached
+  // at. The same marketing site answers on kongila.com and app.kongila.com,
+  // and without this a search engine picks one of them as the real one — a
+  // choice that can land on the subdomain meant for signed-in users, and that
+  // splits the ranking signals between the two either way.
+  const router = useRouter();
+  const canonical = `https://kongila.com${router.asPath.split('?')[0].split('#')[0]}`;
+
   return (
     <>
       <Head>
         <meta
           name="viewport"
           content="width=device-width, initial-scale=1, viewport-fit=cover"
+        />
+
+        <link rel="canonical" href={canonical} key="canonical" />
+
+        {/* Defaults for link previews. A page that sets its own og:title or
+            og:description overrides these, because next/head dedupes on key. */}
+        <meta property="og:site_name" content="Kongila" key="og:site_name" />
+        <meta property="og:type" content="website" key="og:type" />
+        <meta property="og:url" content={canonical} key="og:url" />
+        <meta property="og:locale" content="en_US" key="og:locale" />
+        <meta
+          property="og:image"
+          content="https://kongila.com/og-image.png"
+          key="og:image"
+        />
+        <meta property="og:image:width" content="1200" key="og:image:width" />
+        <meta property="og:image:height" content="630" key="og:image:height" />
+        <meta
+          property="og:image:alt"
+          content="Kongila — hire vetted remote talent from emerging markets"
+          key="og:image:alt"
+        />
+
+        <meta
+          name="twitter:card"
+          content="summary_large_image"
+          key="twitter:card"
+        />
+        <meta
+          name="twitter:image"
+          content="https://kongila.com/og-image.png"
+          key="twitter:image"
         />
       </Head>
       <ToastProvider>

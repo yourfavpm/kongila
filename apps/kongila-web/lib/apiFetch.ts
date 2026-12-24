@@ -1,4 +1,5 @@
 import { supabase } from './supabaseClient';
+import { createRequestSignal } from '@kongila/utils';
 
 /**
  * fetch for this app's own API routes.
@@ -34,16 +35,15 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
   // Thirty seconds is longer than any of these routes should take and short
   // enough that a person has not given up yet.
   const timeout = (init as any).timeoutMs ?? 30000;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeout);
+  const requestSignal = createRequestSignal({ signal: init.signal, timeoutMs: timeout });
 
   try {
     return await fetch(input, {
       ...init,
       headers,
-      signal: init.signal ?? controller.signal
+      signal: requestSignal.signal
     });
   } finally {
-    clearTimeout(timer);
+    requestSignal.dispose();
   }
 }

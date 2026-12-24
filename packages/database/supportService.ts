@@ -20,6 +20,7 @@
 import { getSupabaseClient } from './index';
 import type { RequestActor as Actor } from './scope';
 import { recordAudit } from './audit';
+import { getSetting } from './settingsService';
 import { adminPortalUrl, clientPortalUrl, notifyUsers, notifyAdmins, notifyAccountManagers, notifyTalentManagers, talentPortalUrl } from './notify';
 
 export interface SupportResult<T = any> {
@@ -204,20 +205,38 @@ export async function listTickets(actor: Actor): Promise<SupportResult> {
     ? await supabase.from('support_messages').select('*').in('ticket_id', ids).order('created_at')
     : { data: [] as any[] };
 
+  const mappedMessages = (messages || []).map((m: any) => ({
+    id: m.id,
+    ticketId: m.ticket_id,
+    senderName: m.sender_name,
+    senderRole: m.sender_role,
+    isSupport: m.is_support,
+    text: m.text,
+    createdAt: m.created_at
+  }));
+  const targets = await getSetting<Record<string, number>>('support_sla_hours', { High: 4, Medium: 24, Low: 48 });
+  const now = Date.now();
+  const withSla = tickets.map((ticket: any) => {
+    const hours = Number(targets?.[ticket.priority] ?? targets?.Low ?? 48);
+    const dueAt = new Date(new Date(ticket.createdAt).getTime() + hours * 60 * 60 * 1000).toISOString();
+    const firstReply = mappedMessages
+      .filter(message => message.ticketId === ticket.id && message.isSupport)
+      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())[0];
+    const responseAt = firstReply?.createdAt || null;
+    const elapsed = responseAt ? new Date(responseAt).getTime() : now;
+    const slaState = responseAt ? (elapsed <= new Date(dueAt).getTime() ? 'met' : 'breached')
+      : now > new Date(dueAt).getTime() ? 'overdue' : 'waiting';
+    return actor.kind === 'admin'
+      ? { ...ticket, sla: { targetHours: hours, dueAt, responseAt, state: slaState } }
+      : ticket;
+  });
+
   return {
     ok: true,
     status: 200,
     data: {
-      tickets,
-      messages: (messages || []).map((m: any) => ({
-        id: m.id,
-        ticketId: m.ticket_id,
-        senderName: m.sender_name,
-        senderRole: m.sender_role,
-        isSupport: m.is_support,
-        text: m.text,
-        createdAt: m.created_at
-      }))
+      tickets: withSla,
+      messages: mappedMessages
     }
   };
 }
@@ -316,6 +335,12 @@ export async function replyToTicket(
       : await notifyAccountManagers('support_ticket_reply_for_ops', { ...context, clientId: ticket.client_id });
     warnings.push(...result.warnings);
   }
+
+  await recordAudit(actor, {
+    action: 'Reply To Support Ticket',
+    details: `Replied to ticket ${input.ticketId}. Status now ${nextStatus}.`,
+    entityType: 'support_ticket', entityId: String(input.ticketId)
+  });
 
   return { ok: true, status: 201, data: { ticketId: input.ticketId, status: nextStatus }, warnings };
 }

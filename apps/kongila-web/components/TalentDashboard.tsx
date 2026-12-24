@@ -17,12 +17,12 @@ import { GlassCard, Badge, NeonButton, KongilaLoader, promptInApp } from '@kongi
  */
 function whenForTalent(interview: any, fallbackZone?: string | null) {
   const iso = interviewInstant(interview);
-  const talentZone = interview?.talentTimezone || interview?.talent_timezone || fallbackZone || viewerTimeZone();
+  const talentZone = fallbackZone || interview?.talentTimezone || interview?.talent_timezone || viewerTimeZone();
   const clientZone = interview?.clientTimezone || interview?.client_timezone || null;
   return formatForBothParties(iso, talentZone, clientZone, "client's time");
 }
 import type { Interview, Contract } from '@kongila/shared-types';
-import { isPastInterviewStatus, isUpcomingInterviewStatus, interviewForMatch, resolveInterview } from '@kongila/workflows';
+import { isPastInterviewStatus, isUpcomingInterviewStatus, interviewForMatch, resolveInterview, describeInterviewStage, normalizeInterviewStage } from '@kongila/workflows';
 import {
   calculateCompositeVettingGrade,
   vettingScoreState,
@@ -39,6 +39,7 @@ import TalentSettingsPanel from './TalentSettingsPanel';
 import TalentSupportPanel from './TalentSupportPanel';
 import PersonalityAssessment from './PersonalityAssessment';
 import RemoteReadinessTest, { type RemoteReadinessReport } from './RemoteReadinessTest';
+import RemoteReadinessEvidence from './RemoteReadinessEvidence';
 
 /**
  * Platform policy for what a candidate may see of their own assessment.
@@ -106,6 +107,7 @@ interface TalentDashboardProps {
   onSubmitAssessment?: (result: any) => Promise<any>;
   onSignOut?: () => void;
   onUpdateProfile?: (updatedProfile: any) => void;
+  onProfileSettingsSaved?: (profileId: string, settings: Record<string, any>) => void;
   onUpdateMatch?: (updatedMatch: any) => void;
   onInterviewUpdate?: (interviewId: string, changes: Record<string, unknown>) => void;
   onUpdateDocument?: (updatedDocument: any) => void;
@@ -665,7 +667,9 @@ const ProfileSection = ({
         id: interview?.id || `vetting-int-${stage.stageIndex}`,
         interviewId: interview?.id || stage.interviewId,
         title: stage.stageName === 'Behavioural Interview' ? 'Live Interview' : stage.stageName,
-        status: rescheduleRequested ? 'Reschedule Requested' : 'Interview Scheduled',
+        status: interview && isPastInterviewStatus(interview.status)
+          ? interview.status
+          : rescheduleRequested ? 'Reschedule Requested' : 'Interview Scheduled',
         requestedDate: date,
         requestedTime: time,
         meetingLink: interview?.meetingLink || stage.meetingLink,
@@ -686,7 +690,9 @@ const ProfileSection = ({
         requestedDate: interview.date || interview.scheduledTime?.slice?.(0, 10) || match.requestedDate,
         requestedTime: interview.time || match.requestedTime,
         meetingLink: interview.meetingLink || match.meetingLink,
-        status: interview.rescheduleRequested ? 'Reschedule Requested' : 'Interview Scheduled'
+        status: isPastInterviewStatus(interview.status)
+          ? interview.status
+          : interview.rescheduleRequested ? 'Reschedule Requested' : 'Interview Scheduled'
       };
     })
     .filter((match: any) => Boolean(match.requestedDate));
@@ -1093,7 +1099,7 @@ const ProfileSection = ({
                     scheduled_time: activeStageInterview?.scheduledTime || activeVettingStage.interviewScheduledTime,
                     scheduled_timezone: activeStageInterview?.scheduledTimezone || activeVettingStage.interviewTimezone,
                     talent_timezone: profile?.timezone
-                  }, profile?.timezone).viewer}</span>
+                  }, profile?.settings?.preferences?.timezone || profile?.timezone).viewer}</span>
                 </div>
               </div>
               <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
@@ -1106,7 +1112,7 @@ const ProfileSection = ({
                 ) : (
                   <span style={{ color: '#6B7A99', fontSize: '12px' }}>Link will be provided soon</span>
                 )}
-                {!activeStageRescheduleRequested ? (
+                {!isPastInterviewStatus(activeStageInterview?.status || activeVettingStage.status || '') && !activeStageRescheduleRequested ? (
                   <button onClick={() => onRequestReschedule?.({ isVetting: true, stageIndex: activeStageIndex, ...activeVettingStage, ...(activeStageInterview || {}), interviewId: activeStageInterview?.id || activeVettingStage.interviewId })} style={{ padding: '10px 16px', background: '#EEF2FF', color: '#0047CC', border: 'none', borderRadius: '8px', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}>
                     Request Reschedule
                   </button>
@@ -1314,7 +1320,7 @@ const ProfileSection = ({
                     {match.meetingLink && match.status !== 'Reschedule Requested' && (
                       <a href={match.meetingLink} target="_blank" rel="noreferrer" style={{ padding: '6px 12px', background: '#0047CC', color: '#fff', borderRadius: '6px', fontSize: '11px', fontWeight: 700, textDecoration: 'none' }}>Join Call</a>
                     )}
-                    {match.status !== 'Reschedule Requested' && onRequestReschedule && (
+                    {!isPastInterviewStatus(match.status) && match.status !== 'Reschedule Requested' && onRequestReschedule && (
                       <button onClick={() => onRequestReschedule(match)} style={{ padding: '6px 12px', background: '#EEF2FF', color: '#0047CC', border: 'none', borderRadius: '6px', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}>Request Reschedule</button>
                     )}
                   </div>
@@ -1510,6 +1516,9 @@ const InterviewsSection = ({ scheduledInterviews, profile, onRespond, onRequestR
     i.rescheduleRequested || i.status === 'Reschedule Requested'
   );
   const past = interviews.filter((i: any) => isPastInterviewStatus(i.status));
+  const awaitingReply = interviews.filter((i: any) => normalizeInterviewStage(i.status) === 'sent_to_talent');
+  const confirmed = interviews.filter((i: any) => normalizeInterviewStage(i.status) === 'confirmed');
+  const completed = interviews.filter((i: any) => normalizeInterviewStage(i.status) === 'completed');
 
   const handleSaveNotes = (id: string) => {
     // Implement save notes logic
@@ -1531,47 +1540,62 @@ const InterviewsSection = ({ scheduledInterviews, profile, onRespond, onRequestR
     if (!iso) return null;
     const stamp = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
     const start = new Date(iso);
-    const end = new Date(start.getTime() + 60 * 60 * 1000);
+    const durationMinutes = Number(i.durationMinutes || i.duration_minutes) || 60;
+    const end = new Date(start.getTime() + durationMinutes * 60 * 1000);
     return `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent('Interview - ' + (i.title || ''))}` +
       `&dates=${stamp(start)}/${stamp(end)}` +
       `&details=${encodeURIComponent(i.meetingLink ? 'Joining link: ' + i.meetingLink : 'Joining details will follow before the call.')}`;
   };
 
   return (
-    <div style={{ padding: '24px 32px', maxWidth: '1000px', margin: '0 auto', fontFamily: '"Inter", sans-serif' }}>
+    <div style={{ padding: '24px 32px', maxWidth: '1120px', margin: '0 auto', fontFamily: '"Inter", sans-serif' }}>
       <div style={{ marginBottom: '32px' }}>
         <h1 style={{ fontSize: '28px', fontWeight: 900, color: '#1A2340', margin: '0 0 8px 0', letterSpacing: '-0.5px' }}>
           Interviews
         </h1>
         <p style={{ color: '#6B7A99', fontSize: '15px', margin: 0 }}>
-          Manage your upcoming interviews and requested reschedules.
+          Review your interview plans, respond to invitations and find joining details.
         </p>
       </div>
 
-      <div style={{ display: 'flex', gap: '32px', borderBottom: '1px solid #DDE2EC', marginBottom: '24px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px', marginBottom: '24px' }}>
+        {[
+          { label: 'Upcoming', count: confirmed.length, color: '#137A66', hint: 'Confirmed conversations' },
+          { label: 'Needs your reply', count: awaitingReply.length, color: '#A86712', hint: 'Invitations to review' },
+          { label: 'Past', count: past.length, color: '#526178', hint: 'Held and concluded' }
+        ].map(item => <div key={item.label} style={{ background: '#FFFFFF', border: '1px solid #E6E8EE', borderLeft: `3px solid ${item.color}`, borderRadius: '10px', padding: '13px 16px' }}>
+          <div style={{ fontSize: '11px', fontWeight: 800, color: item.color, textTransform: 'uppercase', letterSpacing: '.04em' }}>{item.label}</div>
+          <div style={{ fontSize: '24px', fontWeight: 850, color: '#1A2340', marginTop: '3px' }}>{item.count}</div>
+          <div style={{ fontSize: '11px', color: '#778399' }}>{item.hint}</div>
+        </div>)}
+      </div>
+
+      <div role="tablist" aria-label="Interview views" style={{ display: 'flex', gap: '8px', overflowX: 'auto', borderBottom: '1px solid #DDE2EC', marginBottom: '20px' }}>
         <button 
+          role="tab" aria-selected={activeTab === 'upcoming'}
           onClick={() => setActiveTab('upcoming')}
           style={{ 
             padding: '0 0 12px 0', background: 'none', border: 'none', 
             fontSize: '15px', fontWeight: activeTab === 'upcoming' ? 700 : 500,
             color: activeTab === 'upcoming' ? '#0047CC' : '#6B7A99',
             borderBottom: activeTab === 'upcoming' ? '3px solid #0047CC' : '3px solid transparent',
-            cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px'
+            cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px', whiteSpace: 'nowrap', paddingLeft: '12px', paddingRight: '12px'
           }}
         >
-          Upcoming ({upcoming.length})
+          Upcoming <span style={{ background: activeTab === 'upcoming' ? '#EAF1FF' : '#F0F2F6', borderRadius: '99px', padding: '2px 7px', fontSize: '11px' }}>{upcoming.length}</span>
         </button>
         <button 
+          role="tab" aria-selected={activeTab === 'reschedules'}
           onClick={() => setActiveTab('reschedules')}
           style={{ 
             padding: '0 0 12px 0', background: 'none', border: 'none', 
             fontSize: '15px', fontWeight: activeTab === 'reschedules' ? 700 : 500,
             color: activeTab === 'reschedules' ? '#0047CC' : '#6B7A99',
             borderBottom: activeTab === 'reschedules' ? '3px solid #0047CC' : '3px solid transparent',
-            cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px'
+            cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px', whiteSpace: 'nowrap', paddingLeft: '12px', paddingRight: '12px'
           }}
         >
-          Reschedules Requested
+          Reschedules
           {reschedules.length > 0 && (
             <span style={{ background: '#F59E0B', color: '#fff', fontSize: '11px', padding: '2px 8px', borderRadius: '12px' }}>
               {reschedules.length}
@@ -1579,16 +1603,17 @@ const InterviewsSection = ({ scheduledInterviews, profile, onRespond, onRequestR
           )}
         </button>
         <button 
+          role="tab" aria-selected={activeTab === 'past'}
           onClick={() => setActiveTab('past')}
           style={{ 
             padding: '0 0 12px 0', background: 'none', border: 'none', 
             fontSize: '15px', fontWeight: activeTab === 'past' ? 700 : 500,
             color: activeTab === 'past' ? '#0047CC' : '#6B7A99',
             borderBottom: activeTab === 'past' ? '3px solid #0047CC' : '3px solid transparent',
-            cursor: 'pointer'
+            cursor: 'pointer', whiteSpace: 'nowrap', paddingLeft: '12px', paddingRight: '12px'
           }}
         >
-          Past
+          Past <span style={{ background: activeTab === 'past' ? '#EAF1FF' : '#F0F2F6', borderRadius: '99px', padding: '2px 7px', fontSize: '11px' }}>{past.length}</span>
         </button>
       </div>
 
@@ -1616,7 +1641,7 @@ const InterviewsSection = ({ scheduledInterviews, profile, onRespond, onRequestR
                       scheduled_timezone: i.proposedTimezone,
                       talent_timezone: i.talentTimezone || profile?.timezone,
                       client_timezone: i.clientTimezone
-                    }, profile?.timezone).viewer}</span>
+                    }, profile?.settings?.preferences?.timezone || profile?.timezone).viewer}</span>
                   </div>
                   {i.rescheduleReason && (
                     <div style={{ marginTop: '12px', fontSize: '13px', color: '#475569', background: '#F8FAFC', padding: '8px 12px', borderRadius: '6px' }}>
@@ -1640,22 +1665,26 @@ const InterviewsSection = ({ scheduledInterviews, profile, onRespond, onRequestR
               No upcoming interviews.
             </Card>
           ) : upcoming.map(i => (
-            <Card key={i.id} style={{ padding: '24px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
-                <div>
-                  <div style={{ fontSize: '18px', fontWeight: 800, color: '#1A2340', marginBottom: '4px' }}>
+            <Card key={i.id} style={{ padding: '18px 20px', border: '1px solid #E3E7ED', borderRadius: '13px', boxShadow: '0 3px 12px rgba(25,40,65,.035)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px' }}>
+                <div style={{ flex: '1 1 270px', minWidth: 0 }}>
+                  <div style={{ fontSize: '17px', fontWeight: 800, color: '#172741', marginBottom: '4px', letterSpacing: '-.02em' }}>
                     {i.title}
                   </div>
-                  <div style={{ fontSize: '14px', color: '#6B7A99', display: 'flex', gap: '16px' }}>
-                    <span>🕒 {whenForTalent(i, profile?.timezone).viewer}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' }}>
+                    {i.clientName && <span style={{ fontSize: '12px', color: '#6B7A99' }}>{i.clientName}</span>}
+                    <span style={{ fontSize: '11px', fontWeight: 750, padding: '4px 8px', borderRadius: '999px', background: normalizeInterviewStage(i.status) === 'confirmed' ? '#E6F5F0' : '#FFF3DC', color: normalizeInterviewStage(i.status) === 'confirmed' ? '#137A66' : '#95610F' }}>{describeInterviewStage(i.status).label}</span>
                   </div>
-                  {whenForTalent(i, profile?.timezone).other && (
+                  <div style={{ fontSize: '14px', color: '#6B7A99', display: 'flex', gap: '16px' }}>
+                    <span>🕒 {whenForTalent(i, profile?.settings?.preferences?.timezone || profile?.timezone).viewer}</span>
+                  </div>
+                  {whenForTalent(i, profile?.settings?.preferences?.timezone || profile?.timezone).other && (
                     <div style={{ fontSize: '12px', color: '#94A3B8', marginTop: '2px' }}>
-                      {whenForTalent(i, profile?.timezone).other}
+                      {whenForTalent(i, profile?.settings?.preferences?.timezone || profile?.timezone).other}
                     </div>
                   )}
                 </div>
-                <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+                <div style={{ display: 'flex', gap: '7px', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', maxWidth: '430px' }}>
                   {/* A candidate could not accept or decline an interview at
                       all. The client flow wrote Scheduled straight away, so
                       the first they heard was a confirmation of a call they
@@ -1669,12 +1698,12 @@ const InterviewsSection = ({ scheduledInterviews, profile, onRespond, onRequestR
                   {['Proposed', 'sent_to_talent', 'pending_confirmation'].includes(String(i.status)) && onRespond && (
                     <>
                       <button onClick={() => onRespond(i.id, true)} style={{
-                        padding: '10px 16px', background: '#10B981', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 700, cursor: 'pointer'
+                        padding: '8px 12px', background: '#16846B', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 750, cursor: 'pointer', fontSize: '12px'
                       }}>
                         Accept
                       </button>
                       <button onClick={() => onRespond(i.id, false)} style={{
-                        padding: '10px 16px', background: 'transparent', color: '#DC2626', border: '1px solid #DC2626', borderRadius: '8px', fontWeight: 700, cursor: 'pointer'
+                        padding: '8px 12px', background: '#FFF', color: '#A84242', border: '1px solid #E6C8C8', borderRadius: '8px', fontWeight: 700, cursor: 'pointer', fontSize: '12px'
                       }}>
                         Decline
                       </button>
@@ -1690,18 +1719,18 @@ const InterviewsSection = ({ scheduledInterviews, profile, onRespond, onRequestR
                       Your time is with the client
                     </span>
                   )}
-                  {i.meetingLink ? (
+                  {i.meetingLink && normalizeInterviewStage(i.status) === 'confirmed' ? (
                     <a href={i.meetingLink} target="_blank" rel="noopener noreferrer" style={{
-                      padding: '10px 16px', background: '#0047CC', color: '#fff', textDecoration: 'none', borderRadius: '8px', fontWeight: 700, display: 'inline-block'
+                      padding: '9px 13px', background: '#315FC1', color: '#fff', textDecoration: 'none', borderRadius: '8px', fontWeight: 750, display: 'inline-block', fontSize: '12px'
                     }}>
                       Join Video Call
                     </a>
                   ) : (
                     <span style={{ color: '#6B7A99', fontSize: '13px' }}>Link will be provided soon</span>
                   )}
-                  {onRequestReschedule && String(i.status) !== 'talent_countered' && (
+                  {onRequestReschedule && !isPastInterviewStatus(i.status) && String(i.status) !== 'talent_countered' && (
                     <button onClick={() => onRequestReschedule(i)} style={{
-                      padding: '10px 16px', background: '#F5F7FA', color: '#0047CC', border: 'none', borderRadius: '8px', fontWeight: 700, cursor: 'pointer'
+                      padding: '8px 11px', background: '#EEF3FC', color: '#31538F', border: '1px solid #DFE8F7', borderRadius: '8px', fontWeight: 700, cursor: 'pointer', fontSize: '11px'
                     }}>
                       {/* Before anyone has agreed a time there is nothing to
                           reschedule. Proposing another time is what the
@@ -1712,9 +1741,9 @@ const InterviewsSection = ({ scheduledInterviews, profile, onRespond, onRequestR
                         : 'Request Reschedule'}
                     </button>
                   )}
-                  {generateGoogleCalendarLink(i) && (
+                  {normalizeInterviewStage(i.status) === 'confirmed' && generateGoogleCalendarLink(i) && (
                     <a href={generateGoogleCalendarLink(i) as string} target="_blank" rel="noopener noreferrer" style={{
-                      padding: '10px 16px', background: '#F5F7FA', color: '#1A2340', textDecoration: 'none', borderRadius: '8px', fontWeight: 700, display: 'inline-block'
+                      padding: '8px 11px', background: '#FFF', color: '#40516B', textDecoration: 'none', borderRadius: '8px', border: '1px solid #E1E5EA', fontWeight: 700, display: 'inline-block', fontSize: '11px'
                     }}>
                       Add to Calendar
                     </a>
@@ -3068,6 +3097,19 @@ const ContractSection = ({ profile }: { profile: any }) => {
  * Three groups, in the order a candidate cares about them: waiting on you,
  * accepted and waiting on Kongila, and everything that is closed.
  */
+/**
+ * My offers.
+ *
+ * Four things were wrong here. Every figure printed as "$X per month"
+ * whatever the service line, so a project fee and an annual salary both read
+ * as monthly rates. Accepted and contract-issued were one group, which is
+ * the difference between having agreed and having signed. Accepting took a
+ * single click on a commitment that may run for years. And there was no way
+ * to read the offer in full before answering it: the card was all there was.
+ *
+ * The amount now comes from the server, read from the right column for the
+ * service line, with a basis that says what it means.
+ */
 const OffersSection = ({
   offers = [],
   pendingDocs = [],
@@ -3081,32 +3123,187 @@ const OffersSection = ({
 }) => {
   const [busy, setBusy] = React.useState('');
   const [docsPrompt, setDocsPrompt] = React.useState<any | null>(null);
+  const [confirming, setConfirming] = React.useState<any | null>(null);
+  const [openId, setOpenId] = React.useState<string | null>(null);
   const [message, setMessage] = React.useState('');
 
-  const status = (offer: any) => String(offer.status || '').toLowerCase();
+  const status = (offer: any) => String(offer.stage || offer.status || '').toLowerCase();
+
   const awaiting = offers.filter((offer: any) => offer.canRespond);
-  const accepted = offers.filter((offer: any) => !offer.canRespond && ['accepted', 'contract_active', 'contract_sent'].includes(status(offer)));
-  const closed = offers.filter((offer: any) => !offer.canRespond && !accepted.includes(offer));
+  // Agreed and signed are two different things, and showing them as one
+  // group is how a candidate comes to believe they are employed.
+  const preparing = offers.filter((offer: any) => !offer.canRespond && status(offer) === 'accepted');
+  const issued = offers.filter((offer: any) => !offer.canRespond && status(offer) === 'contract_active');
+  const closed = offers.filter((offer: any) =>
+    !offer.canRespond && !['accepted', 'contract_active'].includes(status(offer)));
 
-  const money = (offer: any) =>
-    `$${Number(offer.proposed_rate_usd || 0).toLocaleString()}${offer.payment_period === 'weekly' ? ' per week' : ' per month'}`;
-
-  const respond = async (offer: any, action: 'accept' | 'decline') => {
-    if (action === 'accept' && pendingDocs.length > 0) { setDocsPrompt(offer); return; }
-    let reason: string | undefined;
-    if (action === 'decline') {
-      const typed = await promptInApp('Let the team know why you are declining (optional):', { title: 'Decline offer', placeholder: 'Reason (optional)' });
-      if (typed === null) return;
-      reason = typed.trim() || undefined;
+  /**
+   * The headline figure, as the server read it.
+   *
+   * `amount` carries the number, its currency and what it means: per year
+   * for a salary, for the project for a fee, per seat for a managed team.
+   * The old version multiplied nothing and assumed everything was monthly
+   * dollars.
+   */
+  const money = (offer: any) => {
+    const amount = offer.amount || {};
+    if (!amount.amount) {
+      const legacy = Number(offer.proposed_rate_usd);
+      return Number.isFinite(legacy) && legacy > 0
+        ? `$${legacy.toLocaleString()} per month`
+        : 'Rate to be confirmed';
     }
+    return `${amount.currency} ${Number(amount.amount).toLocaleString()} ${amount.basis || ''}`.trim();
+  };
+
+  const serviceLabel = (offer: any) => ({
+    placement: 'Direct hire',
+    outsourcing: 'Outsourced through Kongila',
+    managed_workforce: 'Managed workforce',
+    project: 'Project'
+  } as Record<string, string>)[offer.serviceLine] || offer.service_type || '';
+
+  const doRespond = async (offer: any, action: 'accept' | 'decline', reason?: string) => {
     setBusy(offer.id);
     try {
       await onRespondToOffer?.(offer.id, action, reason);
       setMessage(action === 'accept'
         ? 'Offer accepted. Kongila is preparing your contract; it will appear under Contracts once it is ready to sign.'
         : 'Offer declined. The team has been told.');
+      setOpenId(null);
     } finally { setBusy(''); }
   };
+
+  const respond = async (offer: any, action: 'accept' | 'decline') => {
+    if (action === 'accept') {
+      if (pendingDocs.length > 0) { setDocsPrompt(offer); return; }
+      // Accepting is a commitment. One click on a card is not how it
+      // should happen, so the terms are repeated and confirmed.
+      setConfirming(offer);
+      return;
+    }
+    const typed = await promptInApp('Let the team know why you are declining (optional):', { title: 'Decline offer', placeholder: 'Reason (optional)' });
+    if (typed === null) return;
+    await doRespond(offer, 'decline', typed.trim() || undefined);
+  };
+
+  const fact = (label: string, value: any) => {
+    if (value === null || value === undefined || value === '') return null;
+    return (
+      <div key={label}>
+        <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.05em', color: '#64748B' }}>{label}</div>
+        <div style={{ fontSize: 14, fontWeight: 600, color: '#182B49', marginTop: 3, textTransform: 'capitalize' }}>
+          {String(value).replace(/_/g, ' ')}
+        </div>
+      </div>
+    );
+  };
+
+  const open = offers.find((offer: any) => String(offer.id) === openId) || null;
+
+  // ── One offer, in full ──────────────────────────────────────────────
+  if (open) {
+    const amount = open.amount || {};
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+        <button type="button" onClick={() => setOpenId(null)}
+          style={{ background: 'none', border: 'none', padding: 0, alignSelf: 'flex-start', color: '#1455C0', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>
+          ← Back to my offers
+        </button>
+
+        <header>
+          <h1 style={{ fontSize: 24, fontWeight: 850, color: '#182B49', margin: 0 }}>{open.role_title || 'Offer'}</h1>
+          <p style={{ margin: '7px 0 0', fontSize: 13.5, color: '#64748B', lineHeight: 1.6 }}>
+            {open.clientName || open.client_name || 'The company'}
+            {serviceLabel(open) ? ` · ${serviceLabel(open)}` : ''}
+            {open.offer_reference ? ` · ${open.offer_reference}` : ''}
+          </p>
+        </header>
+
+        {open.canRespond && open.daysLeft !== null && open.daysLeft !== undefined && (
+          <div style={{ background: open.daysLeft <= 2 ? '#FEF2F2' : '#EFF6FF', border: `1px solid ${open.daysLeft <= 2 ? '#FECACA' : '#BFDBFE'}`, color: open.daysLeft <= 2 ? '#991B1B' : '#1455C0', borderRadius: 10, padding: '13px 16px', fontSize: 13.5, fontWeight: 600 }}>
+            {open.daysLeft === 0
+              ? 'Today is the last day to answer this offer.'
+              : `You have ${open.daysLeft} day${open.daysLeft === 1 ? '' : 's'} left to answer.`}
+          </div>
+        )}
+
+        <section style={{ background: '#fff', border: '1px solid #E6EAF2', borderRadius: 14, padding: 22 }}>
+          <h2 style={{ margin: '0 0 16px', fontSize: 15.5, fontWeight: 800, color: '#182B49' }}>What you are being offered</h2>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: 16 }}>
+            {[
+              [amount.label || 'Compensation', amount.amount ? `${amount.currency} ${Number(amount.amount).toLocaleString()} ${amount.basis || ''}`.trim() : null],
+              ['Start date', open.proposed_start_date ? new Date(open.proposed_start_date).toLocaleDateString() : null],
+              ['End date', open.proposed_end_date ? new Date(open.proposed_end_date).toLocaleDateString() : null],
+              ['Payment frequency', open.payment_period],
+              ['Engagement type', open.engagement_type],
+              ['Hours per week', open.hours_per_week],
+              ['Length', open.contract_duration_type === 'fixed_term' ? `${open.contract_months || '?'} months` : open.contract_duration_type],
+              ['Probation', open.probation_months ? `${open.probation_months} months` : null],
+              ['Work arrangement', open.work_arrangement],
+              ['Location', open.work_location],
+              ['Time zone', open.time_zone],
+              ['Working hours', open.working_hours],
+              ['Reports to', open.reporting_to],
+              ['Department', open.department]
+            ].map(([label, value]) => fact(String(label), value))}
+          </div>
+
+          {open.benefits && (
+            <div style={{ marginTop: 18 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.05em', color: '#64748B' }}>Benefits</div>
+              <p style={{ margin: '5px 0 0', fontSize: 13.5, lineHeight: 1.7, color: '#334155', whiteSpace: 'pre-wrap' }}>{open.benefits}</p>
+            </div>
+          )}
+          {open.responsibilities && (
+            <div style={{ marginTop: 18 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.05em', color: '#64748B' }}>Responsibilities</div>
+              <p style={{ margin: '5px 0 0', fontSize: 13.5, lineHeight: 1.7, color: '#334155', whiteSpace: 'pre-wrap' }}>{open.responsibilities}</p>
+            </div>
+          )}
+          {open.engagement_description && (
+            <div style={{ marginTop: 18 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.05em', color: '#64748B' }}>About the role</div>
+              <p style={{ margin: '5px 0 0', fontSize: 13.5, lineHeight: 1.7, color: '#334155', whiteSpace: 'pre-wrap' }}>{open.engagement_description}</p>
+            </div>
+          )}
+          {open.scope_of_work && (
+            <div style={{ marginTop: 18 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.05em', color: '#64748B' }}>Scope of work</div>
+              <p style={{ margin: '5px 0 0', fontSize: 13.5, lineHeight: 1.7, color: '#334155', whiteSpace: 'pre-wrap' }}>{open.scope_of_work}</p>
+            </div>
+          )}
+        </section>
+
+        {open.canRespond && (
+          <section style={{ background: '#fff', border: '1px solid #E6EAF2', borderRadius: 14, padding: 22 }}>
+            <h2 style={{ margin: '0 0 6px', fontSize: 15.5, fontWeight: 800, color: '#182B49' }}>Your answer</h2>
+            <p style={{ margin: '0 0 16px', fontSize: 13, color: '#64748B', lineHeight: 1.65, maxWidth: 560 }}>
+              Accepting tells Kongila to prepare your contract. It is not the contract and it is not a
+              signature: you will have the document to read and sign before anything starts.
+            </p>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <button type="button" disabled={busy === open.id} onClick={() => respond(open, 'accept')}
+                style={{ background: '#10B981', color: '#fff', border: 'none', borderRadius: 10, padding: '12px 22px', fontWeight: 800, fontSize: 14, cursor: busy === open.id ? 'wait' : 'pointer' }}>
+                {busy === open.id ? 'Sending…' : 'Accept offer'}
+              </button>
+              <button type="button" disabled={busy === open.id} onClick={() => respond(open, 'decline')}
+                style={{ background: 'transparent', color: '#B91C1C', border: '1px solid rgba(185, 28, 28, 0.4)', borderRadius: 10, padding: '12px 22px', fontWeight: 800, fontSize: 14, cursor: 'pointer' }}>
+                Decline
+              </button>
+            </div>
+          </section>
+        )}
+
+        {status(open) === 'accepted' && (
+          <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', color: '#1455C0', borderRadius: 12, padding: '16px 18px', fontSize: 13.5, lineHeight: 1.7 }}>
+            You accepted this offer. Kongila is preparing the contract now. Nothing starts until both
+            sides have signed it, and it will appear under Contracts when it is ready.
+          </div>
+        )}
+      </div>
+    );
+  }
 
   const card = (offer: any, tone: 'open' | 'accepted' | 'closed') => {
     const border = tone === 'open' ? 'rgba(16, 185, 129, 0.35)' : tone === 'accepted' ? 'rgba(20, 85, 192, 0.3)' : '#E6EAF2';
@@ -3120,15 +3317,15 @@ const OffersSection = ({
               {money(offer)}
               {offer.proposed_start_date ? ` · starting ${new Date(offer.proposed_start_date).toLocaleDateString()}` : ''}
             </div>
-            {offer.service_type && (
-              <div style={{ fontSize: 12, color: '#64748B', marginTop: 3 }}>{offer.service_type}</div>
-            )}
+            <div style={{ fontSize: 12, color: '#64748B', marginTop: 3 }}>
+              {[offer.clientName || offer.client_name, serviceLabel(offer)].filter(Boolean).join(' · ')}
+            </div>
           </div>
           <span style={{
             alignSelf: 'flex-start', padding: '3px 10px', borderRadius: 999, fontSize: 11, fontWeight: 800,
             background: tone === 'open' ? '#ECFDF5' : tone === 'accepted' ? '#EFF6FF' : '#F1F5F9',
             color: tone === 'open' ? '#065F46' : tone === 'accepted' ? '#1455C0' : '#475569'
-          }}>{status(offer).replace(/_/g, ' ') || 'sent'}</span>
+          }}>{offer.stageLabel || status(offer).replace(/_/g, ' ') || 'sent'}</span>
         </div>
 
         {offer.notes_to_talent && (
@@ -3136,37 +3333,40 @@ const OffersSection = ({
         )}
 
         {tone === 'open' && offer.talent_response_deadline && (
-          <p style={{ margin: '10px 0 0', color: '#B91C1C', fontSize: 12, fontWeight: 700 }}>
+          <p style={{ margin: '10px 0 0', color: offer.daysLeft !== null && offer.daysLeft <= 2 ? '#B91C1C' : '#64748B', fontSize: 12, fontWeight: 700 }}>
             Respond by {new Date(offer.talent_response_deadline).toLocaleDateString()}
+            {offer.daysLeft !== null && offer.daysLeft !== undefined
+              ? ` · ${offer.daysLeft} day${offer.daysLeft === 1 ? '' : 's'} left`
+              : ''}
           </p>
         )}
 
-        {tone === 'open' && (
-          <div style={{ display: 'flex', gap: 10, marginTop: 14, flexWrap: 'wrap' }}>
-            <button type="button" disabled={busy === offer.id} onClick={() => respond(offer, 'accept')}
-              style={{ background: '#10B981', color: '#fff', border: 'none', borderRadius: 10, padding: '10px 18px', fontWeight: 800, fontSize: 13, cursor: busy === offer.id ? 'wait' : 'pointer' }}>
-              {busy === offer.id ? 'Sending…' : 'Accept offer'}
-            </button>
-            <button type="button" disabled={busy === offer.id} onClick={() => respond(offer, 'decline')}
-              style={{ background: 'transparent', color: '#B91C1C', border: '1px solid rgba(185, 28, 28, 0.4)', borderRadius: 10, padding: '10px 18px', fontWeight: 800, fontSize: 13, cursor: 'pointer' }}>
-              Decline
-            </button>
-          </div>
-        )}
+        <div style={{ display: 'flex', gap: 10, marginTop: 14, flexWrap: 'wrap' }}>
+          <button type="button" onClick={() => setOpenId(String(offer.id))}
+            style={{ background: '#fff', color: '#1455C0', border: '1px solid rgba(20,85,192,.35)', borderRadius: 10, padding: '10px 18px', fontWeight: 800, fontSize: 13, cursor: 'pointer' }}>
+            {tone === 'open' ? 'Read the full offer' : 'View details'}
+          </button>
 
-        {tone === 'accepted' && (
-          <div style={{ marginTop: 12, fontSize: 12.5, color: '#1455C0', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-            <span>
-              {status(offer) === 'accepted'
-                ? 'Accepted. Kongila is preparing your contract.'
-                : 'Your contract has been issued.'}
-            </span>
+          {tone === 'open' && (
+            <>
+              <button type="button" disabled={busy === offer.id} onClick={() => respond(offer, 'accept')}
+                style={{ background: '#10B981', color: '#fff', border: 'none', borderRadius: 10, padding: '10px 18px', fontWeight: 800, fontSize: 13, cursor: busy === offer.id ? 'wait' : 'pointer' }}>
+                {busy === offer.id ? 'Sending…' : 'Accept offer'}
+              </button>
+              <button type="button" disabled={busy === offer.id} onClick={() => respond(offer, 'decline')}
+                style={{ background: 'transparent', color: '#B91C1C', border: '1px solid rgba(185, 28, 28, 0.4)', borderRadius: 10, padding: '10px 18px', fontWeight: 800, fontSize: 13, cursor: 'pointer' }}>
+                Decline
+              </button>
+            </>
+          )}
+
+          {tone === 'accepted' && (
             <button type="button" onClick={() => setActiveSection?.('contracts')}
-              style={{ background: 'transparent', border: '1px solid rgba(20,85,192,.35)', color: '#1455C0', borderRadius: 8, padding: '5px 12px', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>
+              style={{ background: 'transparent', border: '1px solid rgba(20,85,192,.35)', color: '#1455C0', borderRadius: 10, padding: '10px 18px', fontSize: 13, fontWeight: 800, cursor: 'pointer' }}>
               Go to Contracts
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
     );
   };
@@ -3215,10 +3415,48 @@ const OffersSection = ({
 
       {group('Waiting on you', 'Answer these to move forward.', awaiting, 'open',
         'No offer is waiting on you right now.')}
-      {group('Accepted', 'You have said yes. Kongila prepares the contract next.', accepted, 'accepted',
-        'Nothing accepted yet.')}
+      {group('Accepted, contract being prepared', 'You have said yes. Nothing starts until the contract is signed.', preparing, 'accepted',
+        'Nothing waiting on a contract.')}
+      {group('Contract issued', 'The contract is with you to read and sign.', issued, 'accepted',
+        'No contract has been issued yet.')}
       {group('Closed', 'Declined, withdrawn or expired.', closed, 'closed',
         'Nothing closed.')}
+
+      {/* ── Accepting, confirmed ──────────────────────────────────────
+          A commitment that may run for years should not turn on one
+          click on a card. The terms are repeated, and the difference
+          between accepting and signing is said out loud. */}
+      {confirming && (
+        <div role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setConfirming(null); }}
+          style={{ position: 'fixed', inset: 0, zIndex: 10000, display: 'grid', placeItems: 'center', padding: 20, background: 'rgba(15, 23, 42, 0.52)' }}>
+          <section role="dialog" aria-modal="true" style={{ width: 'min(100%, 540px)', background: '#fff', borderRadius: 18, padding: 26, boxShadow: '0 24px 70px rgba(15,23,42,.24)' }}>
+            <h2 style={{ margin: '0 0 6px', color: '#182B49', fontSize: 21, fontWeight: 850 }}>Accept this offer?</h2>
+            <p style={{ margin: '0 0 18px', color: '#64748B', fontSize: 13.5, lineHeight: 1.65 }}>
+              You are accepting the terms below. Kongila prepares the contract next; nothing starts
+              until you have read and signed it.
+            </p>
+            <div style={{ border: '1px solid #E6EAF2', borderRadius: 12, padding: 16, display: 'grid', gap: 14, gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
+              {[
+                ['Role', confirming.role_title],
+                ['Company', confirming.clientName || confirming.client_name],
+                [(confirming.amount || {}).label || 'Compensation', money(confirming)],
+                ['Start date', confirming.proposed_start_date ? new Date(confirming.proposed_start_date).toLocaleDateString() : null]
+              ].map(([label, value]) => fact(String(label), value))}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 20, flexWrap: 'wrap' }}>
+              <button type="button" onClick={() => setConfirming(null)}
+                style={{ border: '1px solid #D7DEE8', background: '#fff', color: '#334155', borderRadius: 10, padding: '11px 16px', fontWeight: 700, cursor: 'pointer' }}>
+                Not yet
+              </button>
+              <button type="button" disabled={busy === confirming.id}
+                onClick={async () => { const offer = confirming; setConfirming(null); await doRespond(offer, 'accept'); }}
+                style={{ border: 0, background: '#10B981', color: '#fff', borderRadius: 10, padding: '11px 20px', fontWeight: 800, cursor: 'pointer' }}>
+                {busy === confirming.id ? 'Accepting…' : 'Yes, accept'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
 
       {docsPrompt && (
         <div role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setDocsPrompt(null); }}
@@ -3832,6 +4070,27 @@ const ComplianceSection = ({ profile, allDocuments = [], onUpdateProfile, onUpda
       setServerComplianceDocs(prev => (prev || []).map((doc: any) => String(doc.id) === String(docId)
         ? { ...doc, isSigned: true, signedAt: new Date().toISOString() }
         : doc));
+      // Keep offer prompts in sync immediately. Those sections derive their
+      // pending list from the profile snapshot, while the authoritative
+      // signature is stored separately in document_signatures.
+      const signedDocument = mergedComplianceDocs.find((doc: any) => String(doc.id) === String(docId));
+      if (signedDocument && onUpdateProfile) {
+        const signedAt = new Date().toISOString();
+        const existingDocuments = (profile?.documents || []).filter((doc: any) =>
+          String(doc.templateId || '') !== String(docId) && String(doc.name || '') !== String(signedDocument.name || '')
+        );
+        onUpdateProfile({
+          ...profile,
+          documents: [...existingDocuments, {
+            id: `signed_${docId}`,
+            templateId: docId,
+            name: signedDocument.name,
+            type: signedDocument.type,
+            status: 'signed',
+            signedAt
+          }]
+        });
+      }
       setSigModalDoc(null);
       setTypedSig('');
       showToast('Signed. Your compliance record has been updated.', 'success');
@@ -7704,7 +7963,7 @@ const VettingProgressSection = ({ profile, interviews = [], talentSkillAssessmen
                       </div>
                       <div style={{display:'flex',gap:'10px'}}>
                         {interview.meetingLink&&<a href={interview.meetingLink} target="_blank" rel="noopener noreferrer" style={{display:'inline-block',background:'#8B5CF6',color:'#fff',textDecoration:'none',padding:'8px 16px',borderRadius:'8px',fontSize:'12px',fontWeight:700}}>Join Meeting →</a>}
-                        {!(interview.rescheduleRequested || sr.rescheduleRequested) ? (
+                        {!isPastInterviewStatus(interview.status || sr.status || '') && !(interview.rescheduleRequested || sr.rescheduleRequested) ? (
                           <button onClick={() => onRequestReschedule?.({ isVetting: true, stageIndex: idx, ...sr, ...interview })} style={{background:'#F1F5F9',color:'#475569',border:'none',padding:'8px 16px',borderRadius:'8px',fontSize:'12px',fontWeight:700,cursor:'pointer'}}>Request Reschedule</button>
                         ) : (
                           <span style={{ padding: '8px 12px', background: '#FEF3C7', color: '#D97706', borderRadius: '8px', fontSize: '11px', fontWeight: 800 }}>Reschedule Requested</span>
@@ -7848,6 +8107,12 @@ const VettingProgressSection = ({ profile, interviews = [], talentSkillAssessmen
               <input type="checkbox" checked={form5.quiet} onChange={e=>setForm5({...form5,quiet:e.target.checked})} />
               I have a dedicated quiet workspace.
             </label>
+            {/* The photographs operations asks for at this stage. The card
+                shows nothing to do until somebody has asked, so a candidate
+                who opens this modal early sees the connection test alone. */}
+            <div style={{borderTop:'1px solid #E2E8F0',paddingTop:'16px'}}>
+              <RemoteReadinessEvidence />
+            </div>
             {readinessSubmitError && <div role="alert" style={{ color: '#B42318', fontSize: 12 }}>{readinessSubmitError}</div>}
             <div style={{display:'flex',justifyContent:'flex-end',gap:'12px',marginTop:'8px'}}>
               <button onClick={()=>setStage5ModalOpen(false)} style={{background:'transparent',border:'none',color:'#64748B',fontWeight:700,cursor:'pointer'}}>Cancel</button>
@@ -8323,6 +8588,7 @@ export default function TalentDashboard({
   onSubmitAssessment,
   onSignOut,
   onUpdateProfile,
+  onProfileSettingsSaved,
   onUpdateMatch,
   onUpdateDocument,
   onInterviewUpdate,
@@ -8479,7 +8745,7 @@ export default function TalentDashboard({
           interviewId: targetId,
           proposedDate: rescheduleDate || null,
           proposedTime: rescheduleTime || null,
-          timezone: talentProfile?.timezone || viewerTimeZone(),
+          timezone: talentProfile?.settings?.preferences?.timezone || talentProfile?.timezone || viewerTimeZone(),
           reason: rescheduleReason
         })
       });
@@ -8494,7 +8760,7 @@ export default function TalentDashboard({
         proposedNewDate: rescheduleDate,
         proposedNewTime: rescheduleTime,
         proposedTime: payload.interview?.proposed_time || null,
-        proposedTimezone: payload.interview?.proposed_timezone || talentProfile?.timezone || viewerTimeZone()
+        proposedTimezone: payload.interview?.proposed_timezone || talentProfile?.settings?.preferences?.timezone || talentProfile?.timezone || viewerTimeZone()
       });
       setRescheduleModalOpen(false);
       showGlobalToast(
@@ -8741,7 +9007,7 @@ export default function TalentDashboard({
             setActiveSection={setActiveSection}
           />
         );
-      case 'settings':         return <TalentSettingsPanel profile={talentProfile} onUpdateProfile={onUpdateProfile} />;
+      case 'settings':         return <TalentSettingsPanel profile={talentProfile} onSettingsSaved={(settings) => onProfileSettingsSaved?.(String(talentProfile?.id), settings)} onOpenProfile={() => setActiveSection('profile')} />;
       case 'support':          return <TalentSupportPanel currentUser={currentUser} profile={talentProfile} supportTickets={supportTickets} setSupportTickets={(val) => setSupportTickets?.(val)} />;
     }
   };

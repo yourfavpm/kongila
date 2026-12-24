@@ -188,7 +188,10 @@ import type { RequestActor as Actor } from './scope';
 // authenticate at all. isAdminRole is the same list the rest of the product
 // uses and it understands the legacy spellings, so there is now one answer
 // to the question instead of two that disagree.
-import { isAdminRole, effectivePermissions, permissionDefinition } from '@kongila/auth';
+import {
+  isAdminRole, effectivePermissions, permissionDefinition,
+  resolveClientRoleOrDefault, clientPermissionsFor
+} from '@kongila/auth';
 
 function normalizeRoleValue(role: any): string {
   return String(role || '')
@@ -312,6 +315,53 @@ export async function getRequestUser(req: { headers?: any }): Promise<Actor | nu
     }
   }
 
+  // What a client may do inside their own company's account.
+  //
+  // client_profiles.permission_level has been written since team invitations
+  // existed and read by nothing: the actor did not carry it, so no route
+  // could check it. A colleague invited as View Only could raise a request,
+  // shortlist a candidate, extend an offer and sign a contract. It is
+  // resolved here, once per request, the same way an operator's permissions
+  // are, so a route downstream checks a list it already holds.
+  //
+  // A membership that has been removed carries nothing. The sign-in still
+  // works — the person may hold a talent account on the same email — and
+  // reaches an account that shows them nothing.
+  let clientRole: string | null = null;
+  let clientPermissions: string[] = [];
+  let isPrimaryContact = false;
+  if (kind === 'client') {
+    // select('*') rather than naming the columns. removed_at arrives with
+    // 2026-12-16-client-team-rbac.sql; naming it makes Postgres reject the
+    // whole query until then, and the error is swallowed below, so every
+    // client would resolve with no permission_level read at all — which
+    // falls to 'admin'. A missing column has to read as absent here, not as
+    // a failed query.
+    const { data: cp } = await supabase
+      .from('client_profiles')
+      .select('*')
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (cp?.removed_at) {
+      organizationId = null;
+    } else {
+      clientRole = resolveClientRoleOrDefault(cp?.permission_level);
+      clientPermissions = clientPermissionsFor(clientRole);
+
+      if (organizationId) {
+        const { data: org } = await supabase
+          .from('organizations')
+          .select('primary_contact_user_id')
+          .eq('id', organizationId)
+          .maybeSingle();
+        isPrimaryContact =
+          Boolean(org?.primary_contact_user_id)
+          && String(org.primary_contact_user_id) === String(userId);
+      }
+    }
+  }
+
   return {
     userId,
     email: userRow?.email ?? authData.user.email ?? null,
@@ -319,8 +369,47 @@ export async function getRequestUser(req: { headers?: any }): Promise<Actor | nu
     kind,
     organizationId,
     talentProfileId,
-    permissions
+    permissions,
+    clientRole,
+    clientPermissions,
+    isPrimaryContact
   };
+}
+
+/**
+ * Refuses a client whose access level on their company account does not
+ * cover this action.
+ *
+ * The client-side twin of requirePermission. Same shape, so a route reads
+ * the same whichever side of the platform it serves:
+ *
+ *     const refused = requireClientPermission(actor, 'offers.create');
+ *     if (refused) return res.status(refused.status).json({ error: refused.error });
+ *
+ * Returns null for an operator: an admin acting on a client's behalf is
+ * governed by their own permissions, which requirePermission checks.
+ */
+export function requireClientPermission(
+  actor: Actor | null,
+  permission: string
+): { status: number; error: string } | null {
+  if (!actor) return { status: 401, error: 'Not authenticated' };
+  if (actor.kind !== 'client') return null;
+
+  if (!actor.organizationId) {
+    return { status: 409, error: 'You are not attached to a company yet.' };
+  }
+  if (!(actor.clientPermissions || []).includes(permission)) {
+    console.warn(
+      `[auth] client ${actor.userId} (${actor.clientRole || 'unknown'}) `
+      + `refused ${permission}`
+    );
+    return {
+      status: 403,
+      error: 'Your access level on this company account does not allow that.'
+    };
+  }
+  return null;
 }
 
 /**
@@ -468,6 +557,8 @@ export function mapContractRow(c: any, names: { clientName?: string; talentName?
     status: mapContractStatusFromDb(c.status),
     signedAt: c.signed_at,
     rateType: c.rate_type || 'Monthly',
+    paymentPeriod: c.payment_period || null,
+    currency: c.currency || 'USD',
     rateAmount: Number(c.rate_amount || 0),
     totalEarned: Number(c.total_earned || 0),
     invoicedBalance: Number(c.invoiced_balance || 0),
@@ -778,6 +869,29 @@ export function deleteInterview(_id: string): void {}
  * Ordered by the primary key so pages do not overlap or skip while rows are
  * being written. Returns the same { data, error } shape as a single select.
  */
+/**
+ * Newest first, for the logs.
+ *
+ * selectAll pages every table with `.order('id')` — that is what makes
+ * paging stable, and it is why anything with a uuid id comes back in an
+ * order unrelated to time. The logs are the two tables where that is
+ * visible to a person, so they are sorted here after the fetch.
+ *
+ * A row with no usable timestamp sorts last. An unknown time is not
+ * evidence of being recent, and putting it at the top of a log would make
+ * it the first thing read.
+ */
+function newestFirst<T extends { timestamp?: unknown }>(rows: T[]): T[] {
+  return [...rows].sort((a, b) => {
+    const at = Date.parse(String(a?.timestamp ?? ''));
+    const bt = Date.parse(String(b?.timestamp ?? ''));
+    if (!Number.isFinite(at) && !Number.isFinite(bt)) return 0;
+    if (!Number.isFinite(at)) return 1;
+    if (!Number.isFinite(bt)) return -1;
+    return bt - at;
+  });
+}
+
 async function selectAll(
   supabase: any,
   table: string,
@@ -1467,14 +1581,16 @@ export async function readDbAsync(): Promise<Schema> {
       read: n.read, createdAt: n.created_at, category: n.category, sourceRecordId: n.source_record_id
     }));
 
-    const auditLogs: AuditLog[] = (rAudit.data || []).map((al: any) => ({
+    // The audit trail, newest first. See newestFirst above for why the
+    // order coming out of the database is not the order to read it in.
+    const auditLogs: AuditLog[] = newestFirst((rAudit.data || []).map((al: any) => ({
       id: al.id, actor: al.actor, action: al.action, details: al.details, timestamp: al.timestamp
-    }));
+    })));
 
-    const agentLogs: AgentLog[] = (rAgent.data || []).map((ag: any) => ({
+    const agentLogs: AgentLog[] = newestFirst((rAgent.data || []).map((ag: any) => ({
       id: ag.id, agentName: ag.agent_name, message: ag.message,
       timestamp: ag.timestamp, type: ag.type
-    }));
+    })));
 
     const supportTickets: SupportTicket[] = (rTickets.data || []).map((st: any) => ({
       id: st.id, talentId: st.talent_id, clientId: st.client_id, linkedContractId: st.linked_contract_id,
@@ -1938,14 +2054,26 @@ export async function writeDbAsync(db: Schema): Promise<void> {
       if (error) console.error('[DB] support_messages upsert error:', error.message);
     }
 
-    if (db.auditLogs && db.auditLogs.length > 0) {
-      const rows = db.auditLogs.map((al: any) => ({
-        id: al.id, actor: al.actor, action: al.action,
-        details: al.details, timestamp: al.timestamp
-      }));
-      const { error } = await supabase.from('audit_logs').upsert(rows);
-      if (error) console.error('[DB] audit_logs upsert error:', error.message);
-    }
+    /*
+     * audit_logs is deliberately not written here.
+     *
+     * This branch upserted the trail by id from whatever snapshot it was
+     * handed, carrying only actor, action, details and timestamp — so a
+     * round trip through readDbAsync and writeDbAsync rewrote existing
+     * entries, and an id that already existed overwrote the entry under it.
+     * A log that a write path can rewrite is not evidence of anything,
+     * which is the whole point of the table.
+     *
+     * recordAudit in ./audit.ts is the only writer. It takes the actor from
+     * the verified token and fills actor_user_id and actor_role, which is
+     * what lets a super admin say who did something rather than which
+     * mailbox was on the entry.
+     *
+     * It would also have broken outright: 2026-12-19-audit-log-redaction
+     * adds append-only triggers that refuse every UPDATE, so the first
+     * conflicting row in this upsert would throw and take the caller with
+     * it. api/interviews.ts calls writeDbAsync three times.
+     */
 
     if (db.notifications && db.notifications.length > 0) {
       const rows = db.notifications.map((n: any) => ({
@@ -2120,6 +2248,12 @@ export * from './notify';
 // at all, and only a super admin can change who has access.
 export * from './audit';
 export * from './userService';
+
+// -- Operator invitations -----------------------------
+// Inviting somebody into the admin portal. Was a Supabase generateLink,
+// which sent operators to a Supabase page because the redirect depended on
+// a dashboard setting outside this codebase.
+export * from './operatorInvitationService';
 export * from './rolePermissionsService';
 
 // -- Commercial terms ---------------------------------
@@ -2186,6 +2320,13 @@ export * from './profileService';
 // Submission and marking. The browser used to post its own score.
 export * from './assessmentService';
 
+// Authoring: the library, the builder and the question bank. This lived
+// inside apps/admin-panel/pages/api/assessments.ts, which spread the request
+// body into the row — status included, so the browser could publish without
+// passing any of the publish rules — and recorded no audit entry on any of
+// it.
+export * from './assessmentAdminService';
+
 // Work simulation, stage 6. There was no table, no service and no route:
 // the admin portal built the task in the browser and attached it to a
 // payload that is never sent.
@@ -2199,6 +2340,26 @@ export * from './matchService';
 // -- Company ------------------------------------------
 // A client editing their own organisation and contact details.
 export * from './companyService';
+
+// -- Offers -------------------------------------------
+// Drafts, submission, the operator's four decisions, withdrawal and the
+// offer's own history. Approval and dispatch are two acts here, so an offer
+// cannot reach a candidate without a record of somebody agreeing to its
+// terms, and terms that move after approval send it back for review.
+export * from './offerService';
+
+// -- A hiring request's own history -------------------
+// audit_logs has entity_type and entity_id and the request routes filled in
+// neither, so a request's past could only be found by matching prose. The
+// routes write them now and this reads them, with the old free-text scan as
+// a fallback for everything written before.
+export * from './requestActivityService';
+
+// -- A client's own team ------------------------------
+// Colleagues in a client company, what each of them may do, and the
+// invitations that bring them in. The access level written at signup was
+// read by nothing until this.
+export * from './clientTeamService';
 
 // -- Reviews ------------------------------------------
 // Client reviews of a placed candidate. They were written into the

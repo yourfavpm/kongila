@@ -185,73 +185,34 @@ export async function inviteOperator(
     return createOperatorWithPassword(actor, { ...input, email, role: role as AdminRole }, adminBaseUrl);
   }
 
-  const setupUrl = `${adminBaseUrl}/set-password`;
-  const { data: invited, error: inviteError } = await supabase.auth.admin.generateLink({
-    type: 'invite',
-    email,
-    options: {
-      redirectTo: setupUrl,
-      data: { full_name: input.name || '', role }
-    }
-  });
-
-  if (inviteError) {
-    return fail(500, `The secure invitation could not be created: ${inviteError.message}`);
-  }
-
-  const userId = invited?.user?.id;
-  const actionLink = invited?.properties?.action_link;
-  if (!userId || !actionLink) {
-    return fail(500, 'The secure invitation was created without the required account or setup link.');
-  }
-
-  const { error: rowError } = await supabase.from('users').insert({
-    id: userId,
-    email,
-    name: input.name || email.split('@')[0],
-    role,
-    status: 'active',
-    password_hash: 'auth_managed',
-    created_at: new Date().toISOString()
-  });
-
-  if (rowError) {
-    // The auth user exists but has no row, so they could sign in with no
-    // role. Say so plainly rather than reporting success.
-    return fail(500,
-      `${email} was invited but their account row could not be created (${rowError.message}). ` +
-      `They will not be able to sign in until this is fixed.`);
-  }
-
-  await recordAudit(actor, {
-    action: 'Invite Operator',
-    details: `Invited ${email} as ${ROLE_LABELS[role as AdminRole]}.`,
-    entityType: 'user',
-    entityId: userId
-  });
-
-  const invitation = buildNotification('team_invitation', {
-    recipientName: input.name || undefined,
-    companyName: 'Kongila',
-    inviterName: actor.email || 'Your Kongila administrator',
-    roleTitle: ROLE_LABELS[role as AdminRole],
-    actionUrl: actionLink,
-    expiresIn: 'a limited period'
-  });
-  const emailResult = await sendEmail({
-    to: email,
-    subject: invitation.subject,
-    body: invitation.body
-  });
-  const warnings = emailResult.success
-    ? []
-    : [`The operator account was created, but the invitation email was not sent: ${emailResult.error || 'Resend rejected the message'}. Share the single-use setup link below securely.`];
+  // Everything from here was `supabase.auth.admin.generateLink({ type:
+  // 'invite' })` and the link it returned. That link points at Supabase's own
+  // verify endpoint, and it only reaches the admin portal if the redirect is
+  // on the project's allow-list and its Site URL is set — which the new
+  // production project's never were, so every invitation landed on a Supabase
+  // page instead of on Kongila. The missing setting was the symptom. The
+  // fault was that an invitation could only work if a dashboard outside this
+  // codebase had been configured to let it.
+  //
+  // The invitation is a row and a signed link to the admin portal's own
+  // signup page now. Where it goes is decided here.
+  //
+  // It also no longer creates an account. generateLink made an auth user and
+  // a public.users row at the moment of inviting, both marked active, so an
+  // invitation nobody accepted was indistinguishable in the operators list
+  // from a working operator — assignable, countable, and unable to sign in.
+  // The account is created when they accept.
+  //
+  // The route sends the email, because the link has to be signed with a
+  // secret the app holds. This returns the row to sign.
+  const { createOperatorInvitation } = await import('./operatorInvitationService');
+  const created = await createOperatorInvitation(actor, { email, role, name: input.name });
+  if (!created.ok) return created as UserServiceResult;
 
   return {
     ok: true,
     status: 201,
-    data: { id: userId, email, role, emailSent: emailResult.success, ...(!emailResult.success ? { setupLink: actionLink } : {}) },
-    warnings
+    data: { invitation: created.data!.invitation, email, role }
   };
 }
 
@@ -636,6 +597,16 @@ export async function resendOperatorInvite(
   const adminBaseUrl = adminAppUrl();
   if (!adminBaseUrl) return fail(503, 'Admin activation URL is not configured. Set NEXT_PUBLIC_ADMIN_URL on the admin deployment and try again.');
 
+  // This is for an operator who already has an account and cannot get into
+  // it, so a magic link is the right tool and the link is Supabase's by
+  // necessity. It carries the same dependency as the invitation used to: it
+  // reaches /set-password only if the admin origin is on the project's
+  // redirect allow-list. Unlike the invitation, there is no way around that
+  // — a password reset is Supabase's to issue.
+  //
+  // An operator who has never accepted their invitation is not this. Those
+  // are in operator_invitations and resent from there, with a link to the
+  // portal's own signup page.
   const { data: generated, error } = await supabase.auth.admin.generateLink({
     type: 'magiclink',
     email: target.email,

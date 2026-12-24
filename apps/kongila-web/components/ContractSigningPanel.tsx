@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch } from '../lib/apiFetch';
 import { uploadFile, CONTRACT_FILE_TYPES, fileSizeLabel } from '../lib/uploadFile';
+import { confirmInApp } from '@kongila/ui';
 
 /**
  * A party's own contract: download it, sign it, send it back.
@@ -17,10 +18,12 @@ import { uploadFile, CONTRACT_FILE_TYPES, fileSizeLabel } from '../lib/uploadFil
 export default function ContractSigningPanel({
   contractId,
   roleTitle,
+  isEngagementActive = false,
   onReturned
 }: {
   contractId: string;
   roleTitle?: string | null;
+  isEngagementActive?: boolean;
   onReturned?: () => void;
 }) {
   const [detail, setDetail] = useState<any | null>(null);
@@ -47,6 +50,10 @@ export default function ContractSigningPanel({
   const state = mine?.state || null;
 
   const submit = async (file: File) => {
+    if (!await confirmInApp(
+      `Submit ${file.name} as your executed contract for Kongila's review?`,
+      'Submit signed contract'
+    )) return;
     setBusy(true);
     setError('');
     setDone('');
@@ -63,7 +70,7 @@ export default function ContractSigningPanel({
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body?.error || 'Your signed contract was not uploaded.');
-      setDone('Your signed contract is in. Kongila will check it and confirm.');
+      setDone('Your signed contract has been submitted successfully. Kongila will review your document and notify you when it has been approved.');
       await load();
       onReturned?.();
     } catch (cause: any) {
@@ -77,6 +84,7 @@ export default function ContractSigningPanel({
     return (
       <div style={{ background: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', borderRadius: 14, padding: '16px 18px', fontSize: 13.5 }}>
         {error}
+        <button type="button" onClick={() => void load()} style={{ display: 'block', marginTop: 10, border: '1px solid #B91C1C', borderRadius: 8, padding: '8px 12px', background: '#fff', color: '#991B1B', fontWeight: 700, cursor: 'pointer' }}>Try again</button>
       </div>
     );
   }
@@ -107,7 +115,8 @@ export default function ContractSigningPanel({
   return (
     <div style={{ background: tone.bg, border: `1px solid ${tone.border}`, borderRadius: 16, padding: '20px 22px' }}>
       <div style={{ fontSize: 16, fontWeight: 800, color: tone.fg }}>
-        {complete ? 'Your contract is complete'
+        {isEngagementActive ? 'Your engagement is now active'
+          : complete ? (detail.executed ? 'Both contract documents are approved' : 'Your contract document has been approved')
           : waitingOnYou ? 'Your contract is ready to sign'
           : withKongila ? 'Your signed contract is with Kongila'
           : 'Your contract'}
@@ -115,8 +124,12 @@ export default function ContractSigningPanel({
       </div>
 
       <p style={{ margin: '7px 0 0', fontSize: 13.5, color: '#475569', lineHeight: 1.6, maxWidth: 560 }}>
-        {complete
-          ? 'Both sides have signed and it is in force. Your copy is below whenever you need it.'
+        {isEngagementActive
+          ? 'Kongila has activated this engagement. Your contract copy is below whenever you need it.'
+          : complete
+            ? (detail.executed
+              ? 'Both contract documents have been approved. Kongila will complete the remaining invoicing and activation steps, then notify you.'
+              : 'Kongila has approved your submitted contract document. The engagement is not active until Kongila completes its remaining approval and activation steps.')
           : waitingOnYou
             ? 'Download it, read it in full, sign it, then upload the signed copy here.'
             : withKongila
@@ -186,6 +199,23 @@ export default function ContractSigningPanel({
           </a>
         )}
       </div>
+
+      {mine.issuedDownloadUrl && /\.pdf(?:$|[?#])/i.test(String(mine.issuedFileName || '')) && (
+        <div style={{ marginTop: 20, border: '1px solid #E2E8F0', borderRadius: 12, overflow: 'hidden', background: '#F8FAFC' }}>
+          <div style={{ padding: '10px 14px', color: '#475569', fontSize: 12, fontWeight: 700 }}>Contract preview · issued {mine.issuedAt ? new Date(mine.issuedAt).toLocaleDateString() : 'date unavailable'}</div>
+          <iframe title={`Contract preview for ${roleTitle || detail.roleTitle || 'engagement'}`} src={mine.issuedDownloadUrl} style={{ display: 'block', width: '100%', height: 'min(68vh, 760px)', border: 0 }} />
+        </div>
+      )}
+
+      <section aria-label="Contract document activity" style={{ marginTop: 20, borderTop: '1px solid #E2E8F0', paddingTop: 14 }}>
+        <h3 style={{ margin: '0 0 10px', color: '#14213D', fontSize: 14 }}>Document activity</h3>
+        <ol style={{ margin: 0, paddingLeft: 20, color: '#475569', fontSize: 13, lineHeight: 1.9 }}>
+          {mine.issuedAt && <li>Contract issued · {new Date(mine.issuedAt).toLocaleString()}</li>}
+          {mine.returnedAt && <li>Executed document submitted · {new Date(mine.returnedAt).toLocaleString()}</li>}
+          {mine.approvedAt && <li>Document approved by Kongila · {new Date(mine.approvedAt).toLocaleString()}</li>}
+          {!mine.issuedAt && !mine.returnedAt && !mine.approvedAt && <li>Document issue and submission activity will appear here.</li>}
+        </ol>
+      </section>
 
       <div style={{ fontSize: 11.5, color: '#64748B', marginTop: 12, lineHeight: 1.6 }}>
         {mine.issuedFileName && <>Sent to you: {mine.issuedFileName}

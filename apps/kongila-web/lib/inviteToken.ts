@@ -19,9 +19,28 @@ import crypto from 'crypto';
 export interface InvitePayload {
   orgId: string;
   email: string;
+  /**
+   * The role the invitation was issued at, as one of the four values in
+   * packages/auth/clientRoles.ts. Named permissionLevel because that is the
+   * column it lands in, and because tokens issued before the roles existed
+   * carry the old free-text strings here; resolveClientRoleOrDefault maps
+   * those on acceptance, so a link sent last week still works.
+   */
   permissionLevel: string;
   name?: string;
   jobTitle?: string;
+  /**
+   * The team_invitations row this token was minted from.
+   *
+   * The signature proves the contents were not edited. It cannot prove the
+   * invitation is still wanted: a token signed on Monday is just as valid on
+   * Friday to somebody who was withdrawn on Tuesday. Acceptance looks the row
+   * up by this id and refuses a withdrawn, used or lapsed one.
+   *
+   * Optional, because tokens minted before invitations had rows are still in
+   * people's inboxes. Those fall back to the signature and expiry alone.
+   */
+  inviteId?: string;
   /** Unix seconds. */
   exp: number;
 }

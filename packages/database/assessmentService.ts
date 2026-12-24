@@ -14,7 +14,10 @@
 
 import { getSupabaseClient, isUndefinedColumn } from './index';
 import type { RequestActor as Actor } from './scope';
-import { scoreAssessment, finalAssessmentScore, type SubjectiveMark } from '@kongila/workflows';
+import {
+  scoreAssessment, finalAssessmentScore, snapshotQuestions, questionsForResult,
+  type SubjectiveMark
+} from '@kongila/workflows';
 import { recordAudit } from './audit';
 import { notifyUsers, talentPortalUrl, adminPortalUrl } from './notify';
 
@@ -43,7 +46,10 @@ async function loadQuestions(categories: unknown[]): Promise<{ questions: any[];
     .from('assessment_questions')
     // max_score was missing, so the combined score had nothing to tell it what
     // a written answer was worth and fell back to ten for all of them.
-    .select('id, type, category_id, correct_answer, scoring_weight, max_score')
+    // question_text and options joined the select when snapshots arrived: a
+    // snapshot taken from this is what a marker reads months later, and
+    // without the wording it is a list of ids.
+    .select('id, type, category_id, question_text, options, correct_answer, expected_answer, scoring_weight, max_score')
     .in('category_id', ids);
   return error ? { questions: [], error: error.message } : { questions: data || [] };
 }
@@ -375,7 +381,15 @@ export async function submitAssessment(
     submittedAt,
     completedAt: marked.hasSubjective ? null : submittedAt,
     subjectiveScores: {},
-    categoryScores: {}
+    categoryScores: {},
+    // The paper as it was sat.
+    //
+    // The question bank is shared and editable, so a question reworded after
+    // this sitting silently rewrites the paper behind this score: the marking
+    // screen would show the new question beside this candidate's old answer,
+    // and the mark could not be defended or appealed. Freezing it here is the
+    // only point at which what was asked is still known for certain.
+    questionSnapshot: snapshotQuestions(questions as any)
   };
 
   let { error: resultError } = await supabase
@@ -390,7 +404,7 @@ export async function submitAssessment(
       'Your result was saved, but the written answers could not be stored for review until '
       + 'packages/database/migrations/2026-11-10_assessment_columns.sql has been run.'
     );
-    for (const column of ['autoScore', 'manualScore', 'maxScore', 'answers', 'subjectiveAnswers', 'needsReview']) {
+    for (const column of ['autoScore', 'manualScore', 'maxScore', 'answers', 'subjectiveAnswers', 'needsReview', 'questionSnapshot']) {
       delete resultRow[column];
     }
     ({ error: resultError } = await supabase
@@ -437,6 +451,12 @@ export async function submitAssessment(
   if (marked.hasSubjective) {
     await notifyAdminsOfSubmission(talentId, assessmentId).catch(() => {});
   }
+
+  await recordAudit(actor, {
+    action: 'Submit Assessment',
+    details: `Submitted assessment ${assessmentId}.`,
+    entityType: 'assessment', entityId: String(assessmentId)
+  });
 
   return {
     ok: true,
@@ -526,11 +546,20 @@ export async function markAssessment(
   }
   if (!assessment) return fail(404, 'That assessment no longer exists.');
 
-  const { questions, error: questionsError } = await loadQuestions(assessment.categories || []);
+  const { questions: liveQuestions, error: questionsError } = await loadQuestions(assessment.categories || []);
   if (questionsError) {
     console.error('[assessments] question lookup for marking failed:', questionsError);
     return fail(500, 'Could not load the assessment questions for marking. Please try again.');
   }
+
+  // Mark against the paper that was sat, not the paper as it stands now.
+  //
+  // Reading the live bank here was the bug that made the snapshot pointless:
+  // a question edited since the sitting would be marked with its new key, so
+  // an answer that was right when given could come back wrong. The snapshot
+  // wins; the live bank is the fallback for results recorded before snapshots
+  // existed, and `fromSnapshot` says which was used so the screen can warn.
+  const { questions, fromSnapshot } = questionsForResult(result.questionSnapshot, liveQuestions as any);
 
   // Everything the candidate answered, objective and written together, so the
   // auto half is re-marked from the key rather than trusted from the old row.
@@ -600,7 +629,9 @@ export async function markAssessment(
     action: scored.isFullyMarked ? 'Mark Skill Assessment' : 'Part-mark Skill Assessment',
     details: `${assessment.title || result.assessmentId}: ${scored.autoEarned + scored.manualEarned}`
       + ` of ${scored.autoMax + scored.manualMax} marks, ${scored.score}%`
-      + (scored.isFullyMarked ? '' : `, ${scored.unmarked.length} answers still unmarked`) + '.',
+      + (scored.isFullyMarked ? '' : `, ${scored.unmarked.length} answers still unmarked`)
+      + (fromSnapshot ? '' : ' Marked against the current question bank: this submission predates snapshots.')
+      + '.',
     entityType: 'skill_assessment_result',
     entityId: resultId
   });

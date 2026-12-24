@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+
+Disallow: /api/
+Disallow: /login
+Disallow: /reset-password
+Disallow: /selftest
+
+Sitemap: https://kongila.com/sitemap.xml

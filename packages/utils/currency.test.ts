@@ -10,6 +10,10 @@ import {
   normaliseCurrency,
   isSupportedCurrency,
   RATE_TTL_MS,
+  ALL_CURRENCIES,
+  searchCurrencies,
+  currencyByCode,
+  currencySymbol,
   type CacheEntry
 } from './currency.ts';
 
@@ -149,4 +153,45 @@ test('an unknown currency code still formats rather than throwing', () => {
 test('convert is for display and does not round-trip through storage', () => {
   const rate = resolveRate('USD', 'NGN', live(), now);
   assert.equal(convert(1000, rate), 1512440);
+});
+
+// ─── Every currency, searchable ─────────────────────────────────────────────
+
+test('the picker list is the world, not the nine we hold rates for', () => {
+  // FALLBACK_RATES exists so a conversion does not crash. It is not the set
+  // of currencies a client may state a budget in, and treating it as such is
+  // why the intake form offered five options.
+  assert.ok(ALL_CURRENCIES.length > 100, `${ALL_CURRENCIES.length} currencies`);
+  for (const code of ['NGN', 'INR', 'AED', 'PLN', 'XOF', 'JPY']) {
+    assert.ok(ALL_CURRENCIES.some(entry => entry.code === code), `${code} is missing`);
+  }
+});
+
+test('typing a code finds that code first', () => {
+  // 'ngn' must not return the Congolese Franc above the Nigerian Naira.
+  assert.equal(searchCurrencies('ngn')[0].code, 'NGN');
+  assert.equal(searchCurrencies('usd')[0].code, 'USD');
+});
+
+test('typing a country name finds its currency', () => {
+  assert.ok(searchCurrencies('nigeria').some(entry => entry.code === 'NGN'));
+  assert.ok(searchCurrencies('rupee').some(entry => entry.code === 'INR'));
+});
+
+test('an empty query opens on the working currencies', () => {
+  // Not the Afghan Afghani, which is what alphabetical order gives you.
+  assert.ok(searchCurrencies('')[0].common);
+});
+
+test('a symbol is a symbol, and an unknown code is its own fallback', () => {
+  assert.equal(currencySymbol('NGN'), '₦');
+  assert.equal(currencySymbol('GBP'), '£');
+  // 'undefined 450,000' is what a lookup against a nine-entry table gave
+  // for most of the world.
+  assert.equal(currencySymbol('XYZ'), 'XYZ');
+});
+
+test('a code that is not ISO 4217 resolves to nothing rather than guessing', () => {
+  assert.equal(currencyByCode('XYZ'), undefined);
+  assert.equal(currencyByCode('ngn')?.name, 'Nigerian Naira');
 });

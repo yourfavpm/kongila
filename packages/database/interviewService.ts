@@ -24,6 +24,7 @@
 import { getSupabaseClient } from './index';
 import type { RequestActor as Actor } from './scope';
 import { recordAudit } from './audit';
+import { getSetting } from './settingsService';
 import {
   notifyUsers,
   notifyAdmins,
@@ -39,6 +40,7 @@ import {
   matchingProgressStatus,
   normalizeRequestStatus,
   normalizeInterviewStage,
+  isPastInterviewStatus,
   interviewParty,
   interviewTransition,
   interviewStageToDb,
@@ -69,11 +71,14 @@ const INTERVIEW_TYPES = new Set(['video', 'phone', 'async_video']);
 /** interviews_admin_outcome_check accepts exactly these three. */
 const ADMIN_OUTCOMES = new Set(['Proceed to Hire', 'No Fit', 'Hold']);
 
-/** A client may schedule at most this many interviews per candidate, per request. */
-const MAX_INTERVIEWS_PER_PAIR = 3;
-
-/** How close to the start a client may still move an interview themselves. */
-const LATE_CHANGE_HOURS = 4;
+async function interviewRules() {
+  const [durationMinutes, maxInterviews, lateChangeHours] = await Promise.all([
+    getSetting<number>('interview_default_duration_minutes', DEFAULT_DURATION_MINUTES),
+    getSetting<number>('max_interviews_per_candidate', 3),
+    getSetting<number>('interview_late_change_hours', 4)
+  ]);
+  return { durationMinutes, maxInterviews, lateChangeHours };
+}
 
 function fail(status: number, error: string): ServiceResult {
   return { ok: false, status, error };
@@ -174,6 +179,70 @@ async function loadDiary(talentId?: string | null, clientId?: string | null) {
     talentName: row.talent_name,
     clientName: row.client_name
   }));
+}
+
+/**
+ * Check proposed interview instants against the same diary rules used by the
+ * final write. Only the available instant values leave this service; callers
+ * never receive another interview's details.
+ */
+export async function checkInterviewAvailability(
+  actor: Actor,
+  input: { requestId?: string | null; matchId?: string | null; talentId?: string | null; slots?: string[]; durationMinutes?: number }
+): Promise<ServiceResult<{ availableSlots: string[] }>> {
+  if (!actor) return fail(401, 'Not authenticated.');
+  if (actor.kind !== 'client') return fail(403, 'Only a client can check interview availability.');
+  if (!input.requestId || !input.matchId || !input.talentId) return fail(400, 'A role, matched candidate and candidate id are required.');
+  if (!Array.isArray(input.slots) || input.slots.length > 100) return fail(400, 'Send up to 100 proposed time slots.');
+
+  const supabase = getSupabaseClient();
+  let request: any = null;
+  const { data: rowById, error: rowError } = await supabase
+    .from('talent_requests').select('*').eq('id', String(input.requestId)).maybeSingle();
+  if (rowError) return fail(500, 'The role request could not be loaded.');
+  request = rowById;
+  if (!request) {
+    const { data, error } = await supabase.from('talent_requests').select('*').eq('payload->>id', String(input.requestId)).maybeSingle();
+    if (error) return fail(500, 'The role request could not be loaded.');
+    request = data;
+  }
+  if (!request) return fail(404, 'The role request does not exist.');
+
+  let permitted = String(request.client_id) === String(actor.userId);
+  if (!permitted && actor.organizationId) {
+    const { data: members, error } = await supabase.from('client_profiles').select('user_id').eq('organization_id', actor.organizationId);
+    if (error) return fail(500, 'Your company membership could not be verified.');
+    permitted = (members || []).some((member: any) => String(member.user_id) === String(request.client_id));
+  }
+  if (!permitted) return fail(403, 'That role request does not belong to your company.');
+  const requestStatus = normalizeRequestStatus(request.payload?.status || request.status);
+  if (requestStatus === 'Closed' || requestStatus === 'Onboarding') return fail(409, `An interview cannot be requested for a ${requestStatus.toLowerCase()} role.`);
+
+  const { data: match, error: matchError } = await supabase.from('matches').select('id,status')
+    .eq('id', String(input.matchId)).eq('request_id', request.id).eq('talent_id', String(input.talentId)).maybeSingle();
+  if (matchError) return fail(500, 'The candidate match could not be verified.');
+  if (!match) return fail(403, 'This candidate is not matched to the selected role.');
+  if (['rejected', 'accepted'].includes(String(match.status).toLowerCase())) return fail(409, 'This candidate is no longer available for an interview on this role.');
+
+  let diary: any[];
+  try {
+    diary = await loadDiary(String(input.talentId), String(actor.userId));
+  } catch (error) {
+    console.error('[interviewService] availability lookup failed:', error);
+    return fail(500, 'The candidate calendar could not be checked. Try again shortly.');
+  }
+  const durationMinutes = Number(input.durationMinutes) || (await interviewRules()).durationMinutes;
+  const availableSlots = input.slots.filter((value) => {
+    const parsed = new Date(String(value));
+    if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) return false;
+    return findSchedulingConflicts({
+      startsAt: parsed.toISOString(),
+      durationMinutes,
+      talentId: String(input.talentId),
+      clientId: String(actor.userId)
+    }, diary).length === 0;
+  }).map(value => new Date(String(value)).toISOString());
+  return { ok: true, status: 200, data: { availableSlots } };
 }
 
 /**
@@ -553,15 +622,31 @@ function advance(interview: any, event: InterviewFlowEvent): { stage: string } |
   return { stage: interviewStageToDb(next) };
 }
 
-async function writeAudit(actor: Actor, action: string, details: string) {
-  const supabase = getSupabaseClient();
-  const { error } = await supabase.from('audit_logs').insert({
-    actor: actor.email || actor.userId,
+/**
+ * Interview actions, recorded through the one audit writer.
+ *
+ * This used to insert into audit_logs itself, and it recorded less than the
+ * log is designed to hold: no `actor_user_id`, no `actor_role`, and no
+ * entity link. So every interview action showed an email in the trail and
+ * nothing a super admin could filter, join or trust — if two people share a
+ * mailbox, or an address changes, the entry no longer identifies anybody.
+ *
+ * recordAudit in ./audit.ts fills all of that from the verified token and
+ * is the only writer the table is meant to have. A second one beside it
+ * drifts, which is exactly what happened.
+ */
+async function writeAudit(
+  actor: Actor,
+  action: string,
+  details: string,
+  interviewId?: string
+) {
+  await recordAudit(actor, {
     action,
     details,
-    timestamp: new Date().toISOString()
+    entityType: 'interview',
+    entityId: interviewId
   });
-  if (error) console.warn('[interviewService] audit entry not written:', error.message);
 }
 
 // ─── Schedule ────────────────────────────────────────────────────────────────
@@ -613,6 +698,7 @@ export async function scheduleInterview(
   if (!INTERVIEW_TYPES.has(interviewType)) {
     return fail(400, 'interviewType must be video, phone, or async_video.');
   }
+  const rules = await interviewRules();
 
   const supabase = getSupabaseClient();
   let request: any = null;
@@ -735,8 +821,8 @@ export async function scheduleInterview(
       const live = (pairRows || []).filter(
         (r: any) => !['cancelled', 'declined', 'expired'].includes(String(r.status).toLowerCase())
       );
-      if (live.length >= MAX_INTERVIEWS_PER_PAIR) {
-        return fail(409, `There have already been ${MAX_INTERVIEWS_PER_PAIR} interviews with this candidate for this request.`);
+      if (live.length >= rules.maxInterviews) {
+        return fail(409, `There have already been ${rules.maxInterviews} interviews with this candidate for this request.`);
       }
     }
 
@@ -744,7 +830,7 @@ export async function scheduleInterview(
     const conflicts = findSchedulingConflicts(
       {
         startsAt,
-        durationMinutes: input.durationMinutes || DEFAULT_DURATION_MINUTES,
+        durationMinutes: input.durationMinutes || rules.durationMinutes,
         talentId: input.talentId,
         clientId
       },
@@ -789,7 +875,7 @@ export async function scheduleInterview(
       // Display fallbacks for screens that still read them. Never the truth.
       date: input.date || startsAt.slice(0, 10),
       time: input.time || null,
-      duration_minutes: input.durationMinutes || DEFAULT_DURATION_MINUTES,
+      duration_minutes: input.durationMinutes || rules.durationMinutes,
       // Where a new interview starts depends on who asked for it.
       //
       // A client asking is a request, not a booking: it goes to operations
@@ -868,6 +954,8 @@ export async function scheduleInterview(
       `${actor.kind === 'client' ? 'Requested' : 'Proposed'} "${row.title}" with ${row.talent_name || row.talent_id} for ` +
       `${formatInstantInZone(startsAt, 'UTC')} UTC.` +
       (row.meeting_link ? ' Joining link supplied.' : ' No joining link yet.')
+    ,
+      String(row.id)
     );
 
     return { ok: true, status: 201, data: inserted || row, warnings };
@@ -986,6 +1074,8 @@ export async function sendInterviewToTalent(
       'Send Interview To Candidate',
       `Put "${interview.title}" to ${interview.talent_name || interview.talent_id} for ` +
       `${formatInstantInZone(startsAt, 'UTC')} UTC.` + (input.note ? ` Note: ${input.note}` : '')
+    ,
+      String(interview.id)
     );
 
     return { ok: true, status: 200, data: saved, warnings };
@@ -1041,6 +1131,8 @@ export async function declineInterviewRequest(
       'Decline Interview Request',
       `Declined the request to interview ${interview.talent_name || interview.talent_id}.` +
       (input.reason ? ` Reason: ${input.reason}` : '')
+    ,
+      String(interview.id)
     );
 
     return { ok: true, status: 200, data: saved, warnings };
@@ -1075,6 +1167,9 @@ export async function decideCounterOffer(
     const interview = await loadInterview(input.interviewId);
     if (!interview) return fail(404, 'Interview not found.');
     if (!actorOwnsInterview(actor, interview)) return fail(403, 'That interview is not yours.');
+    if (isPastInterviewStatus(interview.status)) {
+      return fail(409, 'This interview has been held or closed and can no longer be rescheduled.');
+    }
 
     const supabase = getSupabaseClient();
 
@@ -1122,6 +1217,8 @@ export async function decideCounterOffer(
           'Decline Talent Reschedule Request',
           `The client declined the proposed time for "${interview.title}". The original interview time remains in place.` +
           (input.reason ? ` Reason: ${input.reason}` : '')
+        ,
+          String(interview.id)
         );
         return { ok: true, status: 200, data: declined, warnings };
       }
@@ -1186,6 +1283,8 @@ export async function decideCounterOffer(
         actor,
         'Accept Talent Reschedule Request',
         `The client accepted the proposed time for "${interview.title}". Confirmed for ${formatInstantInZone(newStart, zone)}.`
+      ,
+        String(interview.id)
       );
       return { ok: true, status: 200, data: rescheduled, warnings };
     }
@@ -1226,6 +1325,8 @@ export async function decideCounterOffer(
         'Decline Proposed Interview Time',
         `The client turned down the time proposed for "${interview.title}".` +
         (input.reason ? ` Reason: ${input.reason}` : '')
+      ,
+        String(interview.id)
       );
 
       return { ok: true, status: 200, data: saved, warnings };
@@ -1299,6 +1400,8 @@ export async function decideCounterOffer(
       'Confirm Interview',
       `The client accepted the time proposed by ${interview.talent_name || 'the candidate'} for ` +
       `"${interview.title}". Confirmed for ${formatInstantInZone(newStart, 'UTC')} UTC.`
+    ,
+      String(interview.id)
     );
 
     return { ok: true, status: 200, data: saved, warnings };
@@ -1380,6 +1483,8 @@ export async function respondToInterview(
       input.accept ? 'Accept Interview' : 'Decline Interview',
       `${interview.talent_name || actor.userId} ${input.accept ? 'accepted' : 'declined'} ` +
       `"${interview.title}".` + (input.reason ? ` Reason: ${input.reason}` : '')
+    ,
+      String(interview.id)
     );
 
     return { ok: true, status: 200, data: updated, warnings };
@@ -1414,6 +1519,9 @@ export async function requestReschedule(
     const interview = await loadInterview(input.interviewId);
     if (!interview) return fail(404, 'Interview not found.');
     if (!actorOwnsInterview(actor, interview)) return fail(403, 'That interview is not yours.');
+    if (isPastInterviewStatus(interview.status)) {
+      return fail(409, 'This interview has been held or closed and can no longer be rescheduled.');
+    }
 
     const currentStart = interviewInstant({
       scheduled_time: interview.scheduled_time,
@@ -1426,10 +1534,11 @@ export async function requestReschedule(
     // problem, not a self-service action.
     if (actor.kind === 'client' && currentStart) {
       const hoursAway = (new Date(currentStart).getTime() - Date.now()) / 3_600_000;
-      if (hoursAway < LATE_CHANGE_HOURS) {
+      const { lateChangeHours } = await interviewRules();
+      if (hoursAway < lateChangeHours) {
         return fail(
           409,
-          `This interview starts in under ${LATE_CHANGE_HOURS} hours, so it cannot be moved here. ` +
+          `This interview starts in under ${lateChangeHours} hours, so it cannot be moved here. ` +
           `Your account manager has been notified and will coordinate.`
         );
       }
@@ -1524,6 +1633,8 @@ export async function requestReschedule(
       'Request Interview Reschedule',
       `${actor.kind} asked to move "${interview.title}". ${proposedText}` +
       (input.reason ? ` Reason: ${input.reason}` : '')
+    ,
+      String(interview.id)
     );
 
     return { ok: true, status: 200, data: updated, warnings };
@@ -1617,7 +1728,8 @@ export async function decideReschedule(
           reason: `The reschedule request was declined and the original time stands.${input.note ? ` ${input.note}` : ''}`
         }
       });
-      await writeAudit(actor, 'Decline Reschedule', `Kept the original time for "${interview.title}".`);
+      await writeAudit(actor, 'Decline Reschedule', `Kept the original time for "${interview.title}".`,
+        String(interview.id));
       return { ok: true, status: 200, data: kept, warnings };
     }
 
@@ -1697,6 +1809,8 @@ export async function decideReschedule(
       'Reschedule Interview',
       `Moved "${interview.title}" to ${formatInstantInZone(newStart, 'UTC')} UTC` +
       (interview.scheduled_time ? ` from ${formatInstantInZone(interview.scheduled_time, 'UTC')} UTC.` : '.')
+    ,
+      String(interview.id)
     );
 
     return { ok: true, status: 200, data: moved, warnings };
@@ -1718,6 +1832,9 @@ export async function cancelInterview(
     const interview = await loadInterview(input.interviewId);
     if (!interview) return fail(404, 'Interview not found.');
     if (!actorOwnsInterview(actor, interview)) return fail(403, 'That interview is not yours.');
+    if (isPastInterviewStatus(interview.status)) {
+      return fail(409, 'This interview has been held or closed and can no longer be cancelled.');
+    }
 
     const supabase = getSupabaseClient();
     const { data: cancelled, error } = await supabase
@@ -1745,6 +1862,8 @@ export async function cancelInterview(
       actor,
       'Cancel Interview',
       `"${interview.title}" cancelled by ${actor.kind}.` + (input.reason ? ` Reason: ${input.reason}` : '')
+    ,
+      String(interview.id)
     );
 
     return { ok: true, status: 200, data: cancelled, warnings };
@@ -1770,12 +1889,14 @@ export async function rateInterview(
     const interview = await loadInterview(input.interviewId);
     if (!interview) return fail(404, 'Interview not found.');
     if (!actorOwnsInterview(actor, interview)) return fail(403, 'That interview is not yours.');
+    if (normalizeInterviewStage(interview.status) !== 'completed') {
+      return fail(409, 'Interview feedback can be added once Operations has recorded the evaluation.');
+    }
 
     const supabase = getSupabaseClient();
     const { data: rated, error } = await supabase
       .from('interviews')
       .update({
-        status: 'Completed',
         client_rating: input.rating ?? interview.client_rating,
         client_feedback: input.feedback ?? interview.client_feedback,
         updated_at: new Date().toISOString()
@@ -1791,6 +1912,8 @@ export async function rateInterview(
       'Rate Interview',
       `"${interview.title}" marked complete` +
       (input.rating ? ` with a ${input.rating}-star rating.` : '.')
+    ,
+      String(interview.id)
     );
 
     return { ok: true, status: 200, data: rated };
@@ -1888,15 +2011,18 @@ export async function moveVettingInterview(
   return { ok: true, status: 200, data: moved || existing, warnings };
 }
 
-/** Closing an interview out once the stage decision is taken. */
+/** Record attendance; a held interview stays open until evaluation is submitted. */
 export async function completeInterview(
   actor: Actor,
   input: {
     interviewId: string;
     /** False records that it did not take place. Defaults to held. */
     held?: boolean;
-    /** The operator's read, from interviews_admin_outcome_check. */
+    /** Vetting stage adjudication can close a held interview in the same operation. */
+    finalize?: boolean;
+    /** Existing vetting-stage adjudication label, retained in its legacy flow. */
     outcome?: string | null;
+    attendanceStatus?: 'candidate_no_show' | 'interviewer_no_show' | 'both_no_show' | 'unknown';
     note?: string | null;
   }
 ): Promise<ServiceResult> {
@@ -1913,33 +2039,37 @@ export async function completeInterview(
   if (!id) return fail(400, 'Which interview?');
 
   const held = input.held !== false;
-  if (held && input.outcome && !ADMIN_OUTCOMES.has(String(input.outcome))) {
-    return fail(422, `An outcome must be one of: ${[...ADMIN_OUTCOMES].join(', ')}.`);
-  }
-
   const supabase = getSupabaseClient();
   const interview = await loadInterview(id);
   if (!interview) return fail(404, 'That interview does not exist.');
+  const startsAt = interviewInstant(interview);
+  if (!startsAt || new Date(startsAt).getTime() > Date.now()) {
+    return fail(409, 'Attendance can be recorded after the scheduled interview time.');
+  }
 
-  const move = advance(interview, held ? 'complete' : 'cancel');
+  const move = advance(interview, held ? 'complete' : 'record_no_show');
   if ('error' in move) return fail(409, move.error);
+  const finalMove = held && input.finalize ? advance({ status: move.stage }, 'finalize_evaluation') : move;
+  if ('error' in finalMove) return fail(409, finalMove.error);
 
   const { data, error } = await supabase
     .from('interviews')
     .update({
-      status: move.stage,
-      outcome: held ? (input.outcome || 'Held') : 'Did not take place',
-      admin_outcome: held && input.outcome && ADMIN_OUTCOMES.has(String(input.outcome))
-        ? String(input.outcome)
-        : interview.admin_outcome || null,
+      status: finalMove.stage,
+      attendance_status: held ? 'manually_confirmed' : (input.attendanceStatus || 'unknown'),
+      attendance_confirmed_at: new Date().toISOString(),
+      attendance_confirmed_by: actor.email || actor.userId,
+      outcome: held ? (input.finalize ? (input.outcome || 'Completed') : (interview.outcome || 'Held · awaiting evaluation')) : 'Did not take place',
       admin_note_internal: input.note || interview.admin_note_internal || null,
       updated_at: new Date().toISOString()
     })
     .eq('id', id)
+    .eq('status', interview.status)
     .select()
     .maybeSingle();
 
   if (error) return fail(500, `The interview was not closed out: ${error.message}`);
+  if (!data) return fail(409, 'This interview changed before attendance was saved. Refresh and try again.');
 
   const saved = data || interview;
 
@@ -1957,12 +2087,96 @@ export async function completeInterview(
       });
 
   await recordAudit(actor, {
-    action: held ? 'Complete Interview' : 'Record Interview Not Held',
-    details: `${interview.title || id}: ${held ? (input.outcome || 'held') : 'did not take place'}.`
+    action: held ? 'Confirm Interview Held' : 'Record Interview No-show',
+    details: `${interview.title || id}: ${held ? (input.finalize ? `held and evaluated${input.outcome ? ` (${input.outcome})` : ''}` : 'attendance manually confirmed; evaluation pending') : 'recorded as no-show'}.`
       + (input.note ? ` ${input.note}` : ''),
     entityType: 'interview',
     entityId: id
   });
 
   return { ok: true, status: 200, data: saved, warnings };
+}
+
+/** Append an evaluation revision and finalize only after an authorised decision. */
+export async function recordInterviewEvaluation(
+  actor: Actor,
+  input: { interviewId: string; recommendation: string; notes?: string | null }
+): Promise<ServiceResult> {
+  if (actor?.kind !== 'admin') return fail(403, 'Only operations can record interview evaluations.');
+  const id = String(input.interviewId || '').trim();
+  const recommendation = String(input.recommendation || '').trim();
+  if (!id) return fail(400, 'interviewId is required.');
+  if (!ADMIN_OUTCOMES.has(recommendation)) return fail(422, 'Choose Proceed to Hire, No Fit or Hold.');
+  try {
+    const interview = await loadInterview(id);
+    if (!interview) return fail(404, 'That interview does not exist.');
+    const stage = normalizeInterviewStage(interview.status);
+    if (stage !== 'held' && stage !== 'completed') {
+      return fail(409, 'Confirm that the interview was held before recording an evaluation.');
+    }
+    const completion = stage === 'held' ? advance(interview, 'finalize_evaluation') : { stage: interview.status };
+    if ('error' in completion) return fail(409, completion.error);
+    const previous = Array.isArray(interview.evaluation_history) ? interview.evaluation_history : [];
+    const revision = {
+      recommendation,
+      notes: String(input.notes || '').trim() || null,
+      submittedAt: new Date().toISOString(),
+      submittedBy: actor.email || actor.userId
+    };
+    const supabase = getSupabaseClient();
+    let update = supabase.from('interviews').update({
+      status: completion.stage,
+      admin_outcome: recommendation,
+      outcome: recommendation,
+      admin_note_internal: revision.notes || interview.admin_note_internal || null,
+      evaluation_history: [...previous, revision],
+      updated_at: revision.submittedAt
+    }).eq('id', id).eq('status', interview.status);
+    if (interview.updated_at) update = update.eq('updated_at', interview.updated_at);
+    const { data, error } = await update.select().maybeSingle();
+    if (error) return fail(500, 'The evaluation could not be saved.');
+    if (!data) return fail(409, 'This interview changed while you were recording the evaluation. Refresh and try again.');
+    await recordAudit(actor, {
+      action: 'Submit Interview Evaluation',
+      details: `${interview.title || id}: ${recommendation}${revision.notes ? ` — ${revision.notes}` : ''}`,
+      entityType: 'interview', entityId: id
+    });
+    return { ok: true, status: 200, data };
+  } catch (err: any) {
+    console.error('[interviewService] recordInterviewEvaluation failed:', err);
+    return fail(500, 'The evaluation could not be saved.');
+  }
+}
+
+/** Fill a missing Jitsi room on an existing interview without replacing a real link. */
+export async function ensureInterviewMeetingLink(actor: Actor, interviewId: string): Promise<ServiceResult> {
+  if (actor?.kind !== 'admin') return fail(403, 'Only operations can manage interview joining links.');
+  const id = String(interviewId || '').trim();
+  if (!id) return fail(400, 'interviewId is required.');
+  try {
+    const interview = await loadInterview(id);
+    if (!interview) return fail(404, 'Interview not found.');
+    if (normalizeInterviewStage(interview.status) !== 'confirmed') {
+      return fail(409, 'A joining room can only be generated for a confirmed interview.');
+    }
+    if (String(interview.meeting_link || '').trim()) return { ok: true, status: 200, data: interview };
+    const meetingLink = generateMeetingLink(id);
+    if (!meetingLink) return fail(503, 'The meeting room could not be generated. Try again later.');
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase.from('interviews').update({
+      meeting_link: meetingLink,
+      updated_at: new Date().toISOString()
+    }).eq('id', id).or('meeting_link.is.null,meeting_link.eq.').select().maybeSingle();
+    if (error) return fail(500, 'The joining link could not be saved.');
+    if (!data) return fail(409, 'The interview was updated elsewhere. Refresh to see its current joining link.');
+    await recordAudit(actor, {
+      action: 'Generate Interview Meeting Link',
+      details: `A Jitsi room was generated for ${interview.title || id}.`,
+      entityType: 'interview', entityId: id
+    });
+    return { ok: true, status: 200, data };
+  } catch (err) {
+    console.error('[interviewService] ensureInterviewMeetingLink failed:', err);
+    return fail(500, 'The joining link could not be generated.');
+  }
 }

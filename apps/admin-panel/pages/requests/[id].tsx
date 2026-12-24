@@ -4,7 +4,7 @@ import Head from 'next/head';
 import { useRouter } from 'next/router';
 import { GlassCard, KongilaLoader } from '@kongila/ui';
 import { formatDate, formatCurrency, getGradeColor } from '@kongila/utils';
-import { coerceRequestStatus } from '@kongila/workflows';
+import { coerceRequestStatus, requestReference, durationLabel } from '@kongila/workflows';
 import { requestTitle, requestRoles, requestHeadcount, isMultiRoleRequest } from '@kongila/shared-types';
 import { supabase } from '../../lib/supabaseClient';
 import { resolveRole } from '@kongila/auth';
@@ -18,6 +18,19 @@ import {
 
 export default function RequestDetailView() {
   const router = useRouter();
+
+  /**
+   * Where Back goes.
+   *
+   * The workspace carries its view and filters in the query string when it
+   * opens a request, so returning lands on the list the operator was
+   * reading. A request opened from anywhere else falls back to the board.
+   */
+  const backHref = React.useMemo(() => {
+    const from = Array.isArray(router.query.from) ? router.query.from[0] : router.query.from;
+    if (typeof from === 'string' && from.startsWith('/') && !from.startsWith('//')) return from;
+    return '/?tab=hiring-requests';
+  }, [router.query.from]);
   const { id } = router.query;
 
   const [request, setRequest] = useState<any>(null);
@@ -498,7 +511,23 @@ export default function RequestDetailView() {
           <title>{requestTitle(request)} - Kongila Admin</title>
         </Head>
 
-        <button onClick={() => router.push('/?tab=hiring-requests')} className="btn-secondary" style={{ marginBottom: '20px', fontSize: '13px', padding: '6px 14px', borderRadius: '8px' }}>← Back to Request Queue</button>
+        {/* Back to where they actually were.
+            The workspace puts its view and filters in the URL when it opens
+            a request, so Back returns to the list they were reading rather
+            than to a default board with their filters gone. */}
+        <nav aria-label="Breadcrumb" style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 20, fontSize: 13 }}>
+          <button
+            onClick={() => router.push(backHref)}
+            className="btn-secondary"
+            style={{ fontSize: '13px', padding: '6px 14px', borderRadius: '8px' }}
+          >
+            ← Hiring Requests
+          </button>
+          <span style={{ color: 'var(--text-muted)' }}>/</span>
+          <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
+            {requestReference(request.id)}
+          </span>
+        </nav>
 
         <div className="page-header" style={{ marginBottom: '32px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
           <div>
@@ -842,6 +871,8 @@ export default function RequestDetailView() {
               </div>
             </GlassCard>
 
+            <RequestActivity requestId={String(request.id)} />
+
             <GlassCard>
               <h3 style={{ fontSize: '18px', fontWeight: 700, marginBottom: '16px' }}>Internal Notes</h3>
               {isEditing ? (
@@ -1096,5 +1127,118 @@ export default function RequestDetailView() {
         </div>
       </div>
     </div>
+  );
+}
+
+
+/**
+ * What has happened to this request.
+ *
+ * Reads /api/requests/activity, which merges the audit entries scoped to
+ * this request with the things that keep their own timestamps: candidates
+ * submitted, interviews, offers. Nothing is re-logged, because two writes
+ * for one fact is two facts that disagree by the end of the quarter.
+ *
+ * The history is context, not the page. A failure here shows a line and a
+ * retry rather than taking the request down with it.
+ */
+function RequestActivity({ requestId }: { requestId: string }) {
+  const [events, setEvents] = useState<any[] | null>(null);
+  const [error, setError] = useState('');
+  const [notes, setNotes] = useState<string[]>([]);
+
+  const load = React.useCallback(async () => {
+    setError('');
+    try {
+      const response = await apiFetch(`/api/requests/activity?requestId=${encodeURIComponent(requestId)}`);
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body?.error || 'The history could not be loaded.');
+      setEvents(Array.isArray(body.events) ? body.events : []);
+      setNotes(Array.isArray(body.warnings) ? body.warnings : []);
+    } catch (cause: any) {
+      setError(cause?.message || 'The history could not be loaded.');
+    }
+  }, [requestId]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const dot: Record<string, string> = {
+    status: '#1455C0', assignment: '#7C3AED', candidates: '#047857',
+    interview: '#C2410C', offer: '#B45309', note: '#64748B', other: '#94A3B8'
+  };
+
+  return (
+    <GlassCard>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12, marginBottom: 16 }}>
+        <h3 style={{ fontSize: '18px', fontWeight: 700, margin: 0 }}>Activity</h3>
+        <button type="button" onClick={() => void load()}
+          style={{ background: 'none', border: 'none', color: '#1455C0', fontSize: 13, fontWeight: 700, cursor: 'pointer', padding: 0 }}>
+          Refresh
+        </button>
+      </div>
+
+      {error && (
+        <div role="alert" style={{ padding: 12, borderRadius: 8, background: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', fontSize: 13 }}>
+          {error}{' '}
+          <button type="button" onClick={() => void load()}
+            style={{ background: 'none', border: 'none', color: '#991B1B', fontWeight: 700, cursor: 'pointer', textDecoration: 'underline', padding: 0 }}>
+            Try again
+          </button>
+        </div>
+      )}
+
+      {notes.map((note, index) => (
+        <p key={index} style={{ margin: '0 0 10px', fontSize: 12.5, color: '#92400E' }}>{note}</p>
+      ))}
+
+      {!error && events === null && (
+        <div aria-busy="true" style={{ display: 'grid', gap: 10 }}>
+          {[0, 1, 2].map(row => (
+            <div key={row} style={{ height: 12, background: '#E2E8F0', borderRadius: 6, width: `${85 - row * 15}%` }} />
+          ))}
+        </div>
+      )}
+
+      {!error && events !== null && events.length === 0 && (
+        <p style={{ margin: 0, fontSize: 13.5, color: 'var(--text-secondary)', lineHeight: 1.7 }}>
+          Nothing recorded yet. Status changes, assignments and candidate activity appear here as
+          they happen.
+        </p>
+      )}
+
+      {!error && events !== null && events.length > 0 && (
+        <ol style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 14 }}>
+          {events.map((event: any) => {
+            const at = new Date(event.at);
+            const ago = Number.isFinite(at.getTime())
+              ? durationLabel((Date.now() - at.getTime()) / 3_600_000)
+              : null;
+            return (
+              <li key={event.id} style={{ display: 'flex', gap: 12 }}>
+                <span aria-hidden="true" style={{
+                  width: 9, height: 9, borderRadius: '50%', flexShrink: 0, marginTop: 6,
+                  background: dot[event.kind] || dot.other
+                }} />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+                    {event.title}
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                    {Number.isFinite(at.getTime()) ? at.toLocaleString() : '—'}
+                    {ago ? ` · ${ago} ago` : ''}
+                    {event.actor ? ` · ${event.actor}` : ''}
+                  </div>
+                  {event.detail && (
+                    <p style={{ margin: '4px 0 0', fontSize: 13, lineHeight: 1.6, color: 'var(--text-secondary)' }}>
+                      {event.detail}
+                    </p>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </GlassCard>
   );
 }

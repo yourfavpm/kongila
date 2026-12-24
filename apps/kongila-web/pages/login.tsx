@@ -143,6 +143,7 @@ export default function LoginPage() {
                 <input
                   id="login-email"
                   type="email"
+                  name="email"
                   autoComplete="email"
                   autoFocus
                   value={email}
@@ -162,6 +163,7 @@ export default function LoginPage() {
                   <input
                     id="login-password"
                     type={showPassword ? 'text' : 'password'}
+                    name="password"
                     autoComplete="current-password"
                     value={password}
                     onChange={e => setPassword(e.target.value)}

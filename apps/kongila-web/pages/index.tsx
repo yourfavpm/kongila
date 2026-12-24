@@ -1537,7 +1537,10 @@ export default function KongilaWeb({
     const d = talentOnboardingData;
     const errors: string[] = [];
     if (step === 1) {
-      if (!d.profilePhotoUrl) errors.push('Profile Photo');
+      // The profile photo is optional. It was blocking step 1, which stopped
+      // a candidate finishing onboarding over a picture — and nothing
+      // downstream requires one: profileFields.ts asks only for a name, and
+      // the admin screens all fall back to initials.
       if (!d.fullName?.trim()) errors.push('Full Name');
       if (!d.phone?.trim()) errors.push('Phone Number');
       if (!d.country?.trim()) errors.push('Country');
@@ -1931,7 +1934,12 @@ export default function KongilaWeb({
           id: savedProfileId || baseTalent.id || `talent_${Date.now()}`,
           name: talentName,
           email: talentEmail,
-          avatar: talentOnboardingData.profilePhotoUrl || baseTalent.avatar || 'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?auto=format&fit=crop&q=80&w=200',
+          // No stock photo. This fell back to a stranger's Unsplash
+          // portrait, which was tolerable while a photo was compulsory and
+          // is not now that it is optional: every candidate who skips the
+          // upload would be shown to clients wearing the same face. Empty,
+          // and the screens that display an avatar draw initials instead.
+          avatar: talentOnboardingData.profilePhotoUrl || baseTalent.avatar || '',
           title: talentOnboardingData.primaryRole || '',
           skills: skillsList.length > 0 ? skillsList : (baseTalent.skills || []),
           primarySkills,
@@ -3062,7 +3070,7 @@ export default function KongilaWeb({
                 <p style={{ color: 'var(--text-secondary)', fontSize: '13px', marginBottom: '24px' }}>First, tell us a little about yourself so we can set up your professional profile.</p>
 
                 <div className="form-group talent-onboarding-photo-section">
-                  <label className="form-label">Profile Photo<Required /></label>
+                  <label className="form-label">Profile Photo <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>(optional)</span></label>
                   <div style={{ display: 'flex', gap: '14px', alignItems: 'center', flexWrap: 'wrap' }}>
                     <div style={{
                       width: '72px',

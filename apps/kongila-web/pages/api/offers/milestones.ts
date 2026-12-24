@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { getRequestUser, listOfferMilestones, setOfferMilestones } from '@kongila/database';
+import { getRequestUser, listOfferMilestones, setOfferMilestones, requireClientPermission } from '@kongila/database';
 
 /**
  * The milestone plan on a project offer.
@@ -26,6 +26,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   if (req.method === 'POST') {
     const body = (req.body || {}) as Record<string, any>;
+    // A colleague's access level on this company account. The value has been
+    // written to client_profiles since team invitations existed and read by
+    // nothing, so until now a member invited as View Only could do this.
+    // No-ops for an operator and for a candidate, who are governed elsewhere.
+    const refused = requireClientPermission(actor, 'offers.create');
+    if (refused) return res.status(refused.status).json({ error: refused.error });
+
     const result = await setOfferMilestones(actor, {
       offerId: String(body.offerId || ''),
       milestones: Array.isArray(body.milestones) ? body.milestones : []

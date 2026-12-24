@@ -14,7 +14,12 @@ import {
   formatForBothParties,
   interviewInstant,
   generateSlots,
-  isValidTimeZone
+  isValidTimeZone,
+  allTimeZoneNames,
+  allTimeZoneChoices,
+  searchTimeZones,
+  timeZoneLabel,
+  TIMEZONE_OPTIONS
 } from './timezone.ts';
 
 test('a New York 3pm booking is 8pm UTC, not 3pm UTC', () => {
@@ -106,4 +111,66 @@ test('offered slots are in the future and on weekdays', () => {
     const weekday = new Date(`${slot.date}T12:00:00Z`).getUTCDay();
     assert.ok(weekday !== 0 && weekday !== 6, `${slot.date} is a weekend`);
   }
+});
+
+test('same-day slots are offered when they are still in the future', () => {
+  const now = new Date('2026-12-22T08:30:00.000Z');
+  const slots = generateSlots('UTC', { days: 2, hours: [8, 9, 10], now });
+  assert.deepEqual(slots.filter(slot => slot.date === '2026-12-22').map(slot => slot.time), ['09:00', '10:00']);
+  assert.ok(slots.every(slot => new Date(slot.iso).getTime() > now.getTime()));
+});
+
+test('same-day slots that have passed are not offered', () => {
+  const now = new Date('2026-12-22T10:00:00.000Z');
+  const slots = generateSlots('UTC', { days: 1, hours: [9, 10, 11], now });
+  assert.deepEqual(slots.filter(slot => slot.date === '2026-12-22').map(slot => slot.time), ['11:00']);
+});
+
+// ─── Every zone, searchable ─────────────────────────────────────────────────
+
+test('the full list is the runtime list, not the curated seventy', () => {
+  const all = allTimeZoneNames();
+  // Intl gives around 420 zones. The assertion is deliberately loose: the
+  // point is that it is far more than the curated list, not an exact count
+  // that breaks whenever the IANA database adds a zone.
+  assert.ok(all.length > TIMEZONE_OPTIONS.length, `${all.length} should exceed ${TIMEZONE_OPTIONS.length}`);
+  assert.ok(all.includes('UTC'));
+  assert.ok(all.includes('Africa/Lagos'));
+});
+
+test('a zone nobody curated is still findable', () => {
+  // The whole reason for this: a client in Reykjavik used to find nothing
+  // on the list and pick something approximately right.
+  const found = searchTimeZones('reykjavik');
+  assert.ok(found.some(choice => choice.value === 'Atlantic/Reykjavik'));
+});
+
+test('a city that starts with the term beats one that merely contains it', () => {
+  assert.equal(searchTimeZones('lagos')[0].value, 'Africa/Lagos');
+});
+
+test('searching by offset works', () => {
+  const found = searchTimeZones('+01:00');
+  assert.ok(found.length > 0);
+  assert.ok(found.every(choice => choice.search.includes('+01:00')));
+});
+
+test('an empty query opens on the zones Kongila actually works with', () => {
+  assert.ok(searchTimeZones('')[0].common);
+});
+
+test('results are capped, so one keystroke does not render four hundred rows', () => {
+  assert.ok(searchTimeZones('', { limit: 20 }).length <= 20);
+  assert.ok(searchTimeZones('a', { limit: 20 }).length <= 20);
+});
+
+test('a curated zone keeps the abbreviation people say out loud', () => {
+  const lagos = allTimeZoneChoices().find(choice => choice.value === 'Africa/Lagos');
+  assert.match(String(lagos?.label), /WAT/);
+  assert.match(String(lagos?.label), /UTC\+01:00/);
+});
+
+test('a stored zone this runtime does not know shows as itself, not blank', () => {
+  // How a saved preference silently disappears from a form.
+  assert.equal(timeZoneLabel('Mars/Olympus_Mons'), 'Mars/Olympus_Mons');
 });

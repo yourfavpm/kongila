@@ -246,6 +246,24 @@ export const KongilaLoader = ({ text = 'Loading...' }: { text?: string }) => (
   <MascotLoader message={text} variant="panel" />
 );
 
+/** Stable shell-shaped placeholders for the first authenticated workspace load. */
+export const WorkspaceSkeleton: React.FC<{ title?: string }> = ({ title = 'Loading workspace' }) => (
+  <div className="kongila-workspace-skeleton" role="status" aria-live="polite" aria-label={title}>
+    <style>{`@keyframes kongila-skeleton-pulse{0%,100%{opacity:.58}50%{opacity:1}}.kongila-skeleton-block{background:#e9eef1;border-radius:8px;animation:kongila-skeleton-pulse 1.35s ease-in-out infinite}`}</style>
+    <span className="kongila-sr-only">{title}</span>
+    <div className="kongila-skeleton-heading"><i className="kongila-skeleton-block"/><i className="kongila-skeleton-block"/></div>
+    <div className="kongila-skeleton-metrics">{[0,1,2,3].map(i=><i key={i} className="kongila-skeleton-block"/>)}</div>
+    <div className="kongila-skeleton-body"><i className="kongila-skeleton-block"/><div>{[0,1,2].map(i=><i key={i} className="kongila-skeleton-block"/>)}</div></div>
+  </div>
+);
+
+export const SettingsSkeleton: React.FC = () => (
+  <div className="kongila-settings-skeleton" role="status" aria-label="Loading settings">
+    <style>{`@keyframes kongila-skeleton-pulse{0%,100%{opacity:.58}50%{opacity:1}}.kongila-skeleton-block{background:#e9eef1;border-radius:8px;animation:kongila-skeleton-pulse 1.35s ease-in-out infinite}`}</style>
+    <i className="kongila-skeleton-block"/><div><i className="kongila-skeleton-block"/><i className="kongila-skeleton-block"/><i className="kongila-skeleton-block"/></div>
+  </div>
+);
+
 /* ─── Kon, the mascot ─────────────────────────────────────────────────────
  *
  * Three components, one vocabulary. Every portal had its own idea of what

@@ -22,6 +22,7 @@
 import { getSupabaseClient } from './index';
 import type { RequestActor as Actor } from './scope';
 import { recordAudit } from './audit';
+import { getSetting } from './settingsService';
 import { readFees } from './financeService';
 import { complianceGate } from './signatureService';
 import {
@@ -165,6 +166,8 @@ export async function generatePayroll(
   const run = preview.data as PayrollRun & { summary: string };
   const supabase = getSupabaseClient();
   const now = new Date().toISOString();
+  const payoutDay = await getSetting<number>('payout_day_of_month', 25);
+  const payoutDate = `${period}-${String(payoutDay).padStart(2, '0')}`;
 
   const { data: existing } = await supabase
     .from('kongila_payroll_runs')
@@ -184,6 +187,7 @@ export async function generatePayroll(
     id: runId,
     period,
     status: 'draft',
+    payout_date: payoutDate,
     currency: run.currency,
     total_gross: run.totalGross,
     total_commission: run.totalCommission,
@@ -300,6 +304,7 @@ export async function getPayrollRun(actor: Actor, period: string): Promise<Payro
     data: {
       id: run.id,
       period: run.period,
+      payoutDate: run.payout_date || null,
       status: run.status,
       currency: run.currency,
       totalGross: Number(run.total_gross || 0),
@@ -362,6 +367,7 @@ export async function listPayrollRuns(actor: Actor): Promise<PayrollResult> {
     data: (data || []).map((r: any) => ({
       id: r.id,
       period: r.period,
+      payoutDate: r.payout_date || null,
       status: r.status,
       currency: r.currency,
       totalNet: Number(r.total_net || 0),

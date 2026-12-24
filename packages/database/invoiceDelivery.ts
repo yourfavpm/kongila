@@ -13,7 +13,7 @@
 
 import { getSupabaseClient } from './index';
 import type { RequestActor as Actor } from './scope';
-import { recordAudit } from './audit';
+import { recordAudit, SYSTEM_ACTOR } from './audit';
 import { notifyUsers } from './notify';
 import {
   nextInvoiceNumber,
@@ -548,6 +548,13 @@ export async function ageInvoices(now: Date = new Date()): Promise<DeliveryResul
       warnings.push(...notified.warnings);
     }
   }
+
+  // A nightly job: no signed-in actor, so attributed to the platform.
+  await recordAudit(SYSTEM_ACTOR, {
+    action: 'Age Invoices',
+    details: `Aged invoices overnight. ${held.length} dispute(s) still open.`,
+    entityType: 'invoice'
+  });
 
   return {
     ok: true,

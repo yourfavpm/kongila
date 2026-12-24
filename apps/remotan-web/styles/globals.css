@@ -1298,3 +1298,9 @@ input, textarea, select, button { font-family: var(--font-sans); }
   .page-title { font-size: 20px; }
   .clock-display { font-size: 40px; }
 }
+
+/* Shared semantic design tokens */
+:root { --brand-primary:#0047CC; --brand-primary-hover:#003BA8; --brand-secondary:#0B776F; --accent-sky:#EAF4FF; --accent-teal:#E8F7F3; --accent-green:#16805D; --accent-green-soft:#EAF7F0; --accent-warning:#A86508; --accent-warning-soft:#FFF5DF; --accent-error:#B44545; --accent-error-soft:#FFF0EE; --accent-info:#2D69B2; --accent-info-soft:#EDF5FF; --accent-lavender:#F1EEFF; --surface-warm:#FFFEFC; --surface-muted:#F5F7FA; --border-subtle:#E4E8EF; --focus-ring:0 0 0 3px rgba(0,71,204,.2); }
+:focus-visible { outline:3px solid rgba(0,71,204,.58); outline-offset:2px; }
+.glass-panel { background:var(--surface-warm); border-color:var(--border-subtle); box-shadow:0 2px 10px rgba(24,39,62,.045); }
+.glass-panel:hover { border-color:#A9D8CF; box-shadow:0 8px 22px rgba(24,39,62,.075); }

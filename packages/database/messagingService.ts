@@ -20,6 +20,7 @@
  */
 
 import { getSupabaseClient } from './index';
+import { recordAudit } from './audit';
 import type { RequestActor as Actor } from './scope';
 import { notifyUsers } from './notify';
 import { storedFileProblem } from './storagePaths';
@@ -416,6 +417,12 @@ export async function startConversation(
     if (!sent.ok) warnings.push(sent.error as string);
   }
 
+  await recordAudit(actor, {
+    action: 'Start Conversation',
+    details: `Opened a conversation (${conversation?.id ?? 'new'}).`,
+    entityType: 'conversation', entityId: conversation?.id ? String(conversation.id) : undefined
+  });
+
   return { ok: true, status: 201, data: conversation, warnings };
 }
 
@@ -556,6 +563,12 @@ export async function sendMessage(
       : { inAppOnly: true });
     warnings.push(...result.warnings);
   }
+
+  await recordAudit(actor, {
+    action: 'Send Message',
+    details: `Sent a message in conversation ${input.conversationId}.`,
+    entityType: 'conversation', entityId: String(input.conversationId)
+  });
 
   return { ok: true, status: 201, data: rowToMessage(created), warnings };
 }

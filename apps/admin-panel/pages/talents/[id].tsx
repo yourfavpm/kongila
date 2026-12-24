@@ -6,6 +6,7 @@ import { useRouter } from 'next/router';
 import { GlassCard, KongilaLoader } from '@kongila/ui';
 import { formatCurrency, getGradeColor } from '@kongila/utils';
 import { vettingScoreState } from '@kongila/matching-engine';
+import RemoteReadinessReview from '../../components/RemoteReadinessReview';
 import { calculateTalentProfileCompletion } from '@kongila/shared-types';
 import { supabase } from '../../lib/supabaseClient';
 import {
@@ -68,7 +69,7 @@ const getTalentUploadedDocuments = (talent: any) => {
 
 export default function TalentProfileView() {
   const router = useRouter();
-  const { id, return: returnTo } = router.query;
+  const { id, return: returnTo, from } = router.query;
   const [talent, setTalent] = useState<any>(null);
   const [documents, setDocuments] = useState<any[]>([]);
   const [complianceDocuments, setComplianceDocuments] = useState<any[]>([]);
@@ -164,7 +165,23 @@ export default function TalentProfileView() {
   if (!talent) return <div style={{ padding: '40px' }}>Talent not found.</div>;
   const completion = calculateTalentProfileCompletion(talent);
   const uploadedDocs = getTalentUploadedDocuments(talent);
-  const backTarget = returnTo === 'vetting' ? '/?tab=vetting' : '/?tab=talent-pipeline';
+  /**
+   * Where Back goes.
+   *
+   * `?from=` carries the exact list the operator was reading, filters and
+   * page included, so returning does not drop them back on an unfiltered
+   * pipeline to set it all up again. `?return=vetting` is the older,
+   * narrower form and still works, so existing links do not break.
+   *
+   * Only a path on this site is accepted — an absolute URL in a query
+   * parameter is how an open redirect starts.
+   */
+  const fromParam = Array.isArray(from) ? from[0] : from;
+  const backTarget =
+    typeof fromParam === 'string' && fromParam.startsWith('/') && !fromParam.startsWith('//')
+      ? fromParam
+      : returnTo === 'vetting' ? '/?tab=vetting' : '/?tab=talent-pipeline';
+  const backLabel = returnTo === 'vetting' ? 'Vetting Workspace' : 'Pipeline';
 
   return (
     <div className="app-shell" style={{ display: 'flex', minHeight: '100vh', background: 'var(--bg-primary)' }}>
@@ -174,7 +191,7 @@ export default function TalentProfileView() {
         </Head>
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-          <button onClick={() => router.push(backTarget)} className="btn-secondary" style={{ fontSize: '13px', padding: '6px 14px', borderRadius: '8px' }}>Back to {returnTo === 'vetting' ? 'Vetting Workspace' : 'Pipeline'}</button>
+          <button onClick={() => router.push(backTarget)} className="btn-secondary" style={{ fontSize: '13px', padding: '6px 14px', borderRadius: '8px' }}>Back to {backLabel}</button>
           
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px', background: 'var(--bg-secondary)', padding: '8px 16px', borderRadius: '12px', border: '1px solid var(--border-glass)' }}>
             <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>Assign Talent Manager:</span>
@@ -216,7 +233,29 @@ export default function TalentProfileView() {
               <div style={{ flex: 1 }}>
                 <h3 style={{ fontSize: '22px', fontWeight: 800, margin: '0 0 4px 0' }}>{talent.name}</h3>
                 <div style={{ fontSize: '14px', color: 'var(--accent-cyan)', marginBottom: '4px' }}>{talent.title || 'No Title Provided'}</div>
-                <div style={{ fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '12px' }}>{talent.email}</div>
+                {/* The address was blank for nearly every candidate: it was
+                    being read out of the JSON envelope in the bio column,
+                    where it is only present for people created through a
+                    path that happened to write one. It comes from the users
+                    table now. A link rather than plain text, because the
+                    reason an operator is looking at it is to write to them. */}
+                <div style={{ fontSize: '13px', marginBottom: '12px' }}>
+                  {talent.email ? (
+                    <a href={`mailto:${talent.email}`} style={{ color: 'var(--accent-cyan)', textDecoration: 'none' }}>
+                      {talent.email}
+                    </a>
+                  ) : (
+                    <span style={{ color: 'var(--text-muted)' }}>No email on this account</span>
+                  )}
+                  {talent.phone && (
+                    <>
+                      <span style={{ color: 'var(--text-muted)', margin: '0 8px' }}>·</span>
+                      <a href={`tel:${talent.phone}`} style={{ color: 'var(--text-secondary)', textDecoration: 'none' }}>
+                        {talent.phone}
+                      </a>
+                    </>
+                  )}
+                </div>
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                   <Chip label={talent.vettingStatus} />
                   <Chip label={`Stage: ${talent.vettingStage}`} />
@@ -416,6 +455,21 @@ export default function TalentProfileView() {
                   </div>
                 ))}
               </div>
+            </GlassCard>
+
+            {/* Remote Readiness evidence.
+                The four photographs operations asks for at stage 4, and the
+                marking of them. Approving records the score here; passing the
+                stage stays with the pipeline control, which checks the stages
+                against each other. */}
+            <GlassCard>
+              <h4 style={{ fontSize: '14px', fontWeight: 700, marginBottom: '16px', borderBottom: '1px solid var(--border-glass)', paddingBottom: '8px' }}>Remote Readiness Evidence</h4>
+              <RemoteReadinessReview
+                talentId={String(talent.id)}
+                talentName={talent.fullName || talent.name}
+                value={(talent as any).remoteReadiness || (talent as any).remote_readiness}
+                apiFetch={apiFetch}
+              />
             </GlassCard>
 
             {/* Work Setup & Equipment.

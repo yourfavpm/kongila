@@ -1,6 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { canAccessRequest, requirePermission,
-  getRequestUser, getSupabaseClient } from '@kongila/database';
+  getRequestUser, getSupabaseClient, recordAudit } from '@kongila/database';
 import { resolveRole } from '@kongila/auth';
 import {
   normalizeRequestStatus,
@@ -136,16 +136,25 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       return res.status(500).json({ error: `Could not update the request: ${updateError.message}` });
     }
 
-    // Recorded against the administrator who did it, not a hardcoded string.
-    const { error: auditError } = await supabase.from('audit_logs').insert({
-      actor: actor.email || actor.userId,
+    /**
+     * Recorded against the administrator who did it, and against the request.
+     *
+     * This used to be a raw insert that named neither entity_type nor
+     * entity_id, so the request id lived only in the prose of `details`.
+     * "What happened to this request" could then only be answered with a
+     * LIKE against free text, which is why the detail page had no timeline.
+     *
+     * recordAudit rather than another raw insert: it is the one place that
+     * knows the table's real shape, it takes the actor from the verified
+     * token rather than from a string, and it already gives every entry a
+     * uuid, which a raw insert here did not.
+     */
+    await recordAudit(actor, {
       action: 'Update Request Status',
-      details: `Request ${requestId}: ${from} to ${target}${reason ? ` — ${reason}` : ''}`,
-      timestamp: new Date().toISOString()
+      details: `${from} to ${target}${reason ? ` — ${reason}` : ''}`,
+      entityType: 'request',
+      entityId: String(row.id)
     });
-    if (auditError) {
-      console.warn('[requests/status] audit entry not written:', auditError.message);
-    }
 
     return res.status(200).json({ ok: true, from, to: target });
   } catch (error: any) {

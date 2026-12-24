@@ -510,6 +510,30 @@ export type { VettingScoreState } from './grading.ts';
 export type { StageSpec, StageStatus } from './pipelineValidation.ts';
 export { STAGE_STATUSES, validatePipelineShape } from './pipelineValidation.ts';
 
+// Stage 4's evidence: what is asked for, and the rules for accepting it.
+// Pure like pipelineValidation, and for the same reason.
+export {
+  REMOTE_READINESS_ITEMS,
+  REMOTE_READINESS_ITEM_KEYS,
+  EMPTY_REMOTE_READINESS,
+  readRemoteReadiness,
+  missingUploads,
+  candidateMayUpload,
+  submissionProblem,
+  reviewProblem,
+  applyReview
+} from './remoteReadiness.ts';
+export type {
+  RemoteReadinessItemKey,
+  RemoteReadinessItemSpec,
+  RemoteReadinessStatus,
+  RemoteReadinessRecord,
+  RemoteReadinessUpload,
+  RemoteReadinessItemReview,
+  ItemVerdict,
+  ReviewInput
+} from './remoteReadiness.ts';
+
 import { validatePipelineShape as checkShape, type StageSpec } from './pipelineValidation.ts';
 
 /** The stage specs the validator needs, derived from VETTING_STAGES. */

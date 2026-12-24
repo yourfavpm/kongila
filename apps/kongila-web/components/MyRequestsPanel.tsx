@@ -34,16 +34,18 @@ interface MyRequestsPanelProps {
   handleShortlistToggle: (candId: string, candName: string, requestId?: string) => void;
   detailsViewRequestId: string | null;
   setDetailsViewRequestId: (id: string | null) => void;
+  onCreateRequest?: () => void;
 }
 
-const Card = ({ children, style, onClick }: { children: React.ReactNode, style?: React.CSSProperties, onClick?: () => void }) => (
-  <div onClick={onClick} style={{ background: '#FFF', borderRadius: '16px', padding: '24px', border: '1px solid #E2E8F0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', boxSizing: 'border-box', ...style }}>
+const Card = ({ children, style, onClick, className }: { children: React.ReactNode, style?: React.CSSProperties, onClick?: () => void, className?: string }) => (
+  <div className={`request-surface ${className || ''}`} onClick={onClick} role={onClick ? 'button' : undefined} tabIndex={onClick ? 0 : undefined} onKeyDown={onClick ? (event) => { if (event.currentTarget === event.target && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onClick(); } } : undefined} style={{ background: '#FFF', borderRadius: '16px', padding: '24px', border: '1px solid #E2E8F0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', boxSizing: 'border-box', ...style }}>
     {children}
   </div>
 );
 
 const Button = ({ children, variant = 'primary', onClick, style, disabled }: { children: React.ReactNode, variant?: 'primary' | 'outline', onClick?: () => void, style?: React.CSSProperties, disabled?: boolean }) => (
   <button
+    className={`request-action-button request-action-button--${variant}`}
     onClick={onClick}
     disabled={disabled}
     style={{
@@ -66,7 +68,7 @@ const Button = ({ children, variant = 'primary', onClick, style, disabled }: { c
 const TextInput = ({ label, value, onChange, type = 'text', placeholder, style }: { label?: string, value: any, onChange: (e: React.ChangeEvent<HTMLInputElement>) => void, type?: string, placeholder?: string, style?: React.CSSProperties }) => (
   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', ...style }}>
     {label && <label style={{ fontSize: '13px', fontWeight: 600, color: '#475569' }}>{label}</label>}
-    <input 
+    <input className="request-form-control"
       type={type} 
       value={value} 
       onChange={onChange} 
@@ -79,7 +81,7 @@ const TextInput = ({ label, value, onChange, type = 'text', placeholder, style }
 const Select = ({ label, value, onChange, options }: { label: string, value: any, onChange: (e: React.ChangeEvent<HTMLSelectElement>) => void, options: {label: string, value: string}[] }) => (
   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
     <label style={{ fontSize: '13px', fontWeight: 600, color: '#475569' }}>{label}</label>
-    <select 
+    <select className="request-form-control"
       value={value} 
       onChange={onChange}
       style={{ padding: '10px 12px', borderRadius: '6px', border: '1px solid #CBD5E1', fontSize: '14px', color: '#0F172A', background: '#FFF' }}
@@ -93,7 +95,7 @@ const Select = ({ label, value, onChange, options }: { label: string, value: any
 const TextArea = ({ label, value, onChange, placeholder, rows = 4, hint }: { label: string, value: any, onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => void, placeholder?: string, rows?: number, hint?: string }) => (
   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
     <label style={{ fontSize: '13px', fontWeight: 600, color: '#475569' }}>{label}</label>
-    <textarea
+    <textarea className="request-form-control"
       value={value}
       onChange={onChange}
       placeholder={placeholder}
@@ -120,6 +122,24 @@ const SERVICE_TYPE_OPTIONS = [
   { value: 'Project Execution', label: 'Project Execution — a defined piece of work' }
 ];
 
+function requestStatusTone(status: unknown) {
+  const label = clientStatusView(String(status || '')).label;
+  if (label === 'Candidates Ready' || label === 'Hired') return { background: '#EAF7F0', color: '#176C4D' };
+  if (label === 'Interview') return { background: '#FFF5DF', color: '#8B5A13' };
+  if (label === 'Offer') return { background: '#F1EEFF', color: '#5C4A9B' };
+  if (label === 'Matching') return { background: '#F1EEFF', color: '#5C4A9B' };
+  if (label === 'Closed') return { background: '#FFF0EE', color: '#A74141' };
+  return { background: '#EDF4FF', color: '#245A9E' };
+}
+
+function hasOfferInProgress(request: any) {
+  return (request.offers || []).some((offer: any) =>
+    ['draft', 'submitted', 'revision_requested', 'admin_approved', 'sent_to_talent'].includes(
+      String(offer.status || '').toLowerCase().replace(/\s+/g, '_')
+    )
+  );
+}
+
 export default function MyRequestsPanel({
   currentUser,
   requests,
@@ -140,9 +160,10 @@ export default function MyRequestsPanel({
   matchingShortlistedState,
   handleShortlistToggle,
   detailsViewRequestId,
-  setDetailsViewRequestId
+  setDetailsViewRequestId,
+  onCreateRequest
 }: MyRequestsPanelProps) {
-  const [activeTab, setActiveTab] = useState<"All" | "Active" | "Hired" | "Closed/Cancelled">("All");
+  const [activeTab, setActiveTab] = useState<"All" | "Active" | "Candidates Ready" | "Interviews" | "Offers" | "Hired" | "Closed/Cancelled">("All");
   const [searchQuery, setSearchQuery] = useState("");
   
   // Detail View State
@@ -343,6 +364,12 @@ export default function MyRequestsPanel({
     if (activeTab === "Active" && !isActiveRequestStatus(req.status)) return false;
     if (activeTab === "Hired" && !isHiredRequestStatus(req.status)) return false;
     if (activeTab === "Closed/Cancelled" && !isClosedRequestStatus(req.status)) return false;
+    const reqMatches = matches.filter((item) => String(item.requestId) === String(req.id));
+    const reqInterviews = interviews.filter((item) => String(item.requestId) === String(req.id));
+    const hasOffer = hasOfferInProgress(req);
+    if (activeTab === 'Candidates Ready' && reqMatches.length === 0) return false;
+    if (activeTab === 'Interviews' && reqInterviews.length === 0) return false;
+    if (activeTab === 'Offers' && !hasOffer) return false;
     
     // Search filtering
     if (searchQuery) {
@@ -520,11 +547,21 @@ export default function MyRequestsPanel({
       new Date(a.timestamp || a.created_at || 0).getTime() - new Date(b.timestamp || b.created_at || 0).getTime()
     );
     const requestUnreadCount = getRequestUnreadCount(request.id);
+    const requestHired = Number(request.filledCount || 0);
+    const requestShortlisted = requestMatches.filter((match) => String(match.status).toLowerCase() === 'shortlisted').length;
+    const requestCompletedInterviews = requestInterviews.filter((interview) => String(interview.status || '').toLowerCase().includes('completed')).length;
+    const requestOffers = (request.offers || []).filter((offer: any) =>
+      !['declined', 'expired', 'admin_declined'].includes(String(offer.status || '').toLowerCase().replace(/\s+/g, '_'))
+    ).length;
+    const stageView = clientStatusView(request.status);
+    const stageTone = requestStatusTone(request.status);
+    const requestTitleText = requestTitle(request);
+    const requestActivityPreview = relatedLogs.slice(0, 4);
 
     return (
-      <div style={{ display: "flex", flexDirection: "column", gap: "24px", maxWidth: "1200px", margin: "0 auto", padding: "32px" }}>
+      <div className="request-workspace" style={{ display: "flex", flexDirection: "column", gap: "20px", maxWidth: "1320px", margin: "0 auto", padding: "clamp(16px, 3vw, 34px)" }}>
         {/* Header */}
-        <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
+      <div className="request-workspace-header" style={{ display: "flex", alignItems: "center", gap: "16px" }}>
           <button
             onClick={() => setDetailsViewRequestId(null)}
             style={{
@@ -545,10 +582,10 @@ export default function MyRequestsPanel({
           </button>
           <div>
             <h2 style={{ fontSize: "24px", fontWeight: 800, color: "#0F172A", margin: 0 }}>
-              {requestTitle(request)}
+              {requestTitleText}
             </h2>
             <div style={{ fontSize: "14px", color: "#64748B", marginTop: "4px" }}>
-              Ref: {request.referenceNumber || request.id} • Submitted on {new Date(request.createdAt).toLocaleDateString()}
+              Ref: {request.referenceNumber || request.id} · {request.serviceType || 'Service type not provided'} · Submitted {request.createdAt ? new Date(request.createdAt).toLocaleDateString() : 'date unavailable'} · {requestHeadcount(request)} {requestHeadcount(request) === 1 ? 'person' : 'people'}
             </div>
           </div>
           <div style={{ marginLeft: "auto" }}>
@@ -559,65 +596,78 @@ export default function MyRequestsPanel({
                 borderRadius: "20px",
                 fontSize: "13px",
                 fontWeight: 700,
-                backgroundColor: isEditable ? "#DBEAFE" : "#F1F5F9",
-                color: isEditable ? "#1E40AF" : "#475569",
+                backgroundColor: stageTone.background,
+                color: stageTone.color,
               }}
             >
-              Status: {request.status || "Reviewing"}
+              {stageView.label}
             </span>
           </div>
         </div>
 
         {/* Navigation Tabs */}
-        <div style={{ display: "flex", gap: "8px", borderBottom: "1px solid #E2E8F0", paddingBottom: "16px", overflowX: 'auto' }}>
-          {["Overview", "Request Details", `Matched Talent${requestMatches.length ? ` (${requestMatches.length})` : ""}`, "Interviews", "Contracts", `Messages${requestUnreadCount ? ` (${requestUnreadCount} new)` : ""}`, "Activity Log"].map((tab) => (
+        <div className="request-detail-tabs" role="tablist" aria-label="Request workspace sections" style={{ display: "flex", gap: "8px", borderBottom: "1px solid #E2E8F0", paddingBottom: "12px", overflowX: 'auto' }}>
+          {[{ name: 'Overview' }, { name: 'Request Details' }, { name: 'Matched Talent', count: requestMatches.length }, { name: 'Interviews', count: requestInterviews.length }, { name: 'Contracts', count: requestContracts.length }, { name: 'Messages', count: requestUnreadCount, unread: true }, { name: 'Activity Log', count: relatedLogs.length }].map(({ name, count, unread }) => {
+            const tab = name === 'Matched Talent' ? `${name}${count ? ` (${count})` : ''}` : name === 'Messages' && count ? `${name} (${count} new)` : name;
+            const selected = name === 'Matched Talent' ? detailSubTab === 'Matched Talent' : detailSubTab === name;
+            return (
             <button
               key={tab}
+              type="button"
+              role="tab"
+              aria-selected={selected}
               onClick={() => setDetailSubTab(tab.startsWith("Matched Talent") ? "Matched Talent" : tab.startsWith("Messages") ? "Messages" : tab as any)}
+              className={`request-detail-tab${selected ? ' is-active' : ''}`}
               style={{
                 padding: "8px 16px",
                 borderRadius: "20px",
                 fontSize: "14px",
-                fontWeight: (tab.startsWith("Matched Talent") ? detailSubTab === "Matched Talent" : detailSubTab === tab) ? 700 : 500,
-                color: (tab.startsWith("Matched Talent") ? detailSubTab === "Matched Talent" : detailSubTab === tab) ? "#FFFFFF" : "#64748B",
-                backgroundColor: (tab.startsWith("Matched Talent") ? detailSubTab === "Matched Talent" : detailSubTab === tab) ? "#0F172A" : "transparent",
+                fontWeight: selected ? 700 : 550,
+                color: selected ? "#164A91" : "#64748B",
+                backgroundColor: selected ? "#EDF4FF" : "transparent",
                 border: "none",
                 cursor: "pointer",
                 transition: "all 0.2s",
                 whiteSpace: "nowrap"
               }}
             >
-              {tab}
+              {name}{count ? <span className={unread ? 'request-tab-count is-unread' : 'request-tab-count'}>{count}</span> : null}
             </button>
-          ))}
+          ); })}
         </div>
 
         {/* Tab Content */}
         {detailSubTab === "Overview" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
-            <Card>
-              <h3 style={{ fontSize: "16px", fontWeight: 800, margin: 0, marginBottom: "16px" }}>Request Summary</h3>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}>
-                <div>
-                  <div style={{ fontSize: "12px", color: "#64748B" }}>Service Type</div>
-                  <div style={{ fontSize: "14px", fontWeight: 600 }}>{request.serviceType}</div>
-                </div>
-                <div>
-                  <div style={{ fontSize: "12px", color: "#64748B" }}>Duration</div>
-                  <div style={{ fontSize: "14px", fontWeight: 600 }}>{request.duration}</div>
-                </div>
-                <div>
-                  <div style={{ fontSize: "12px", color: "#64748B" }}>Urgency</div>
-                  <div style={{ fontSize: "14px", fontWeight: 600 }}>{request.urgency}</div>
-                </div>
-                <div>
-                  <div style={{ fontSize: "12px", color: "#64748B" }}>People wanted</div>
-                  <div style={{ fontSize: "14px", fontWeight: 600 }}>
-                    {requestHeadcount(request)}
-                  </div>
-                </div>
-              </div>
-            </Card>
+          <div className="request-overview">
+            <section className="request-progress-panel">
+              <div className="request-progress-heading"><div><span className="request-eyebrow">HIRING JOURNEY</span><h3>{stageView.label}</h3><p>{stageView.label === 'Candidates Ready' ? `${requestMatches.length} candidate${requestMatches.length === 1 ? '' : 's'} presented for your review.` : stageView.pct >= 100 ? 'This request has reached its completed hiring stage.' : requestMatches.length ? `${requestMatches.length} candidate${requestMatches.length === 1 ? '' : 's'} currently associated with this request.` : 'Your request is moving through the Kongila hiring process.'}</p></div><strong>{stageView.pct}%</strong></div>
+              <div className="request-progress-track" role="progressbar" aria-label="Hiring journey progress" aria-valuenow={stageView.pct} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${stageView.pct}%` }} /></div>
+              <div className="request-journey-steps">{CLIENT_JOURNEY_STEPS.map((step, index) => <div key={step} className={index < stageView.step ? 'is-complete' : index === stageView.step ? 'is-current' : ''}><i>{index < stageView.step ? '✓' : index + 1}</i><span>{step}</span></div>)}</div>
+            </section>
+
+            <section className="request-stat-grid" aria-label="Request progress summary">
+              {[{ label: 'People requested', value: requestHeadcount(request), tone: 'blue' }, { label: 'Candidates presented', value: requestMatches.length, tone: 'sky' }, { label: 'Shortlisted', value: requestShortlisted, tone: 'teal' }, { label: 'Interviews', value: requestInterviews.length, detail: requestCompletedInterviews ? `${requestCompletedInterviews} completed` : undefined, tone: 'amber' }, ...(requestOffers ? [{ label: 'Offers', value: requestOffers, tone: 'lavender' }] : []), ...(requestHired ? [{ label: 'Hired', value: requestHired, tone: 'green' }] : [])].map((item) => <div className={`request-stat request-stat--${item.tone}`} key={item.label}><span>{item.label}</span><strong>{item.value}</strong>{item.detail && <small>{item.detail}</small>}</div>)}
+            </section>
+
+            <section className="request-pipeline-snapshot"><div className="request-panel-heading"><div><span className="request-eyebrow">CANDIDATE PIPELINE</span><h3>Progress by stage</h3></div><button type="button" onClick={() => setDetailSubTab('Matched Talent')}>View matched talent →</button></div><div className="request-pipeline-stages">{[
+              { label: 'Presented', value: requestMatches.length, tone: 'blue' },
+              { label: 'Shortlisted', value: requestShortlisted, tone: 'teal' },
+              { label: 'Interviews', value: requestInterviews.length, tone: 'amber' },
+              { label: 'Completed', value: requestCompletedInterviews, tone: 'lavender' },
+              { label: 'Offers', value: requestOffers, tone: 'sky' },
+              { label: 'Hired', value: requestHired, tone: 'green' }
+            ].map((item, index) => <div className={`request-pipeline-stage request-pipeline-stage--${item.tone}`} key={item.label}><span>{item.label}</span><strong>{item.value}</strong>{index < 5 && <i aria-hidden="true">›</i>}</div>)}</div></section>
+
+            <div className="request-overview-columns">
+              <section className="request-overview-panel">
+                <div className="request-panel-heading"><div><span className="request-eyebrow">LATEST UPDATES</span><h3>Recent Activity</h3></div><button type="button" onClick={() => setDetailSubTab('Activity Log')}>Full activity →</button></div>
+                {requestActivityPreview.length ? <div className="request-mini-timeline">{requestActivityPreview.map((log: any) => <div className="request-mini-event" key={log.id}><i /><div><strong>{String(log.actionType || 'Request updated').replace(/[_-]/g, ' ')}</strong><span>{log.createdAt ? new Date(log.createdAt).toLocaleString() : 'Time unavailable'}{log.actorId ? ` · ${log.actorId}` : ''}</span></div></div>)}</div> : <div className="request-inline-empty"><span>◷</span><div><strong>No activity recorded yet</strong><p>Updates about this request will appear here as the hiring process moves forward.</p></div></div>}
+              </section>
+
+              <section className="request-next-panel"><span className="request-eyebrow">WHAT HAPPENS NEXT</span><h3>Your Next Steps</h3><p>{requestMatches.length ? 'Review the candidates presented for this role and decide who should move forward.' : isClosedRequestStatus(request.status) ? 'This request is closed. Contact your Kongila team if you need help with a new requirement.' : 'The Kongila team is reviewing your request. Candidate matches will appear here once they are ready.'}</p><button type="button" className="request-next-action" onClick={() => setDetailSubTab(requestMatches.length ? 'Matched Talent' : 'Request Details')}>{requestMatches.length ? 'Review matched talent' : 'View request brief'} <span>→</span></button></section>
+            </div>
+
+            <section className="request-overview-panel request-snapshot"><div className="request-panel-heading"><div><span className="request-eyebrow">ROLE BRIEF</span><h3>Request snapshot</h3></div><button type="button" onClick={() => setDetailSubTab('Request Details')}>View full details →</button></div><div className="request-snapshot-grid">{[{ label: 'Service type', value: request.serviceType }, { label: 'Seniority', value: request.seniorityLevel }, { label: 'People needed', value: requestHeadcount(request) }, { label: 'Duration', value: request.durationType ? `${request.durationType}${request.durationMonths ? ` · ${request.durationMonths} months` : ''}` : request.duration }, { label: 'Urgency', value: request.urgencyLevel || request.urgency }, { label: 'Work arrangement', value: request.workArrangement || request.workMode || request.location }].filter((item) => item.value !== undefined && item.value !== null && String(item.value).trim() !== '').map((item) => <div key={item.label}><span>{item.label}</span><strong>{String(item.value)}</strong></div>)}</div>{Array.isArray(request.requiredSkills) && request.requiredSkills.length > 0 && <div className="request-snapshot-skills"><span>Required skills</span><div>{request.requiredSkills.map((skill: string) => <i key={skill}>{skill}</i>)}</div></div>}</section>
 
             {/* The other roles from the same brief.
                 A brief with three roles files three requests, and they are
@@ -869,23 +919,11 @@ export default function MyRequestsPanel({
                 </div>
               </div>
             ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-                <div>
-                  <div style={{ fontSize: "12px", color: "#64748B", marginBottom: "4px" }}>Role Description</div>
-                  <div style={{ fontSize: "14px", color: "#0F172A", padding: "12px", backgroundColor: "#F8FAFC", borderRadius: "8px" }}>
-                    {request.roleDescription}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ fontSize: "12px", color: "#64748B", marginBottom: "4px" }}>Required Skills</div>
-                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                    {(request.requiredSkills || []).map((skill: string) => (
-                      <span key={skill} style={{ padding: "4px 10px", backgroundColor: "#E2E8F0", borderRadius: "12px", fontSize: "12px", fontWeight: 500 }}>
-                        {skill}
-                      </span>
-                    ))}
-                  </div>
-                </div>
+              <div className="request-brief-sections">
+                <section><span className="request-eyebrow">ROLE OVERVIEW</span><h3>{requestTitle(request)}</h3><p>{request.roleDescription || request.projectDescription || request.serviceDescription || 'No role description has been added to this request.'}</p></section>
+                <section><span className="request-eyebrow">ENGAGEMENT DETAILS</span><div className="request-snapshot-grid">{[{ label: 'Service type', value: request.serviceType }, { label: 'Seniority', value: request.seniorityLevel }, { label: 'People required', value: requestHeadcount(request) }, { label: 'Commitment', value: request.commitmentLevel }, { label: 'Duration', value: request.durationType ? `${request.durationType}${request.durationMonths ? ` · ${request.durationMonths} months` : ''}` : request.duration }, { label: 'Start date', value: request.startDate ? new Date(request.startDate).toLocaleDateString() : undefined }, { label: 'Urgency', value: request.urgencyLevel || request.urgency }, { label: 'Work arrangement', value: request.workArrangement || request.workMode || request.location }, { label: 'Budget', value: request.budgetUnknown ? 'Not specified' : Number(request.budgetMinUsd || request.budgetMaxUsd) > 0 ? `${request.currency || 'USD'} ${request.budgetMinUsd ? Number(request.budgetMinUsd).toLocaleString() : '—'} – ${request.budgetMaxUsd ? Number(request.budgetMaxUsd).toLocaleString() : '—'}` : undefined }].filter((item) => item.value !== undefined && item.value !== null && String(item.value).trim() !== '').map((item) => <div key={item.label}><span>{item.label}</span><strong>{String(item.value)}</strong></div>)}</div></section>
+                {Array.isArray(request.requiredSkills) && request.requiredSkills.length > 0 && <section><span className="request-eyebrow">REQUIRED SKILLS</span><div className="request-brief-skills">{request.requiredSkills.map((skill: string) => <span key={skill}>{skill}</span>)}</div></section>}
+                {(request.additionalNotes || request.teamDescription) && <section><span className="request-eyebrow">ADDITIONAL REQUIREMENTS</span><p>{request.additionalNotes || request.teamDescription}</p></section>}
               </div>
             )}
           </Card>
@@ -911,24 +949,23 @@ export default function MyRequestsPanel({
                 )
               );
               return (
-                <Card key={match.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
-                    <img src={talent.avatar || "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=80&q=80"} alt="" style={{ width: "48px", height: "48px", borderRadius: "12px", objectFit: "cover" }} />
-                    <div>
-                      <div style={{ fontSize: "15px", fontWeight: 700 }}>{talent.name}</div>
+                <Card key={match.id} className="request-candidate-card" style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                  <div className="request-candidate-identity" style={{ display: "flex", alignItems: "center", gap: "16px" }}>
+                    {talent.avatar || talent.profilePhotoUrl ? <img src={talent.avatar || talent.profilePhotoUrl} alt={talent.name || 'Candidate'} style={{ width: "56px", height: "56px", borderRadius: "15px", objectFit: "cover", flexShrink: 0 }} /> : <div className="mt-avatar-fallback" style={{ width: 56, height: 56, flexBasis: 56, fontSize: 16 }}>{String(talent.name || 'C').split(/\s+/).slice(0, 2).map((part: string) => part[0]).join('').toUpperCase()}</div>}
+                    <div className="request-candidate-copy">
+                      <div style={{ fontSize: "16px", fontWeight: 750, color: '#17233A' }}>{talent.name}</div>
                       <div style={{ fontSize: "13px", color: "#64748B" }}>
-                        Matched for {requestTitle(request)} · {talent.title} · {match.score}% match
+                        {[talent.title, talent.country].filter(Boolean).join(' · ')}
                       </div>
-                      <div style={{ fontSize: "12px", color: "#475569", marginTop: "3px" }}>
-                        {liveOffer
+                      <div className="request-candidate-evaluation"><span>{match.score ?? '—'}% match</span>{talent.vettingScore !== undefined && talent.vettingScore !== null && <span>Vetting {talent.vettingScore}</span>}{talent.grade && <span>Grade {talent.grade}</span>}<span>{liveOffer
                           ? `Offer: ${String(liveOffer.status).replace(/_/g, ' ')}`
                           : candidateInterviews.length
                             ? `Interview: ${String(candidateInterviews[candidateInterviews.length - 1].status).replace(/_/g, ' ')}`
-                            : `Match: ${String(match.status || 'proposed').replace(/_/g, ' ')}`}
-                      </div>
+                            : `Match: ${String(match.status || 'proposed').replace(/_/g, ' ')}`}</span></div>
+                      {!!talent.primarySkills?.length && <div className="request-candidate-skills">{talent.primarySkills.slice(0, 5).map((skill: string) => <span key={skill}>{skill}</span>)}</div>}
                     </div>
                   </div>
-                  <div style={{ display: "flex", gap: "12px" }}>
+                  <div className="request-candidate-actions" style={{ display: "flex", gap: "12px" }}>
                     {!['rejected', 'accepted'].includes(String(match.status).toLowerCase()) && (
                       <>
                         <Button variant={isShortlisted ? "primary" : "outline"} disabled={isShortlisted} onClick={() => handleShortlistToggle(match.talentId, talent.name, request.id)}>
@@ -1173,31 +1210,42 @@ export default function MyRequestsPanel({
   }
 
   // --- List View ---
+  const requestCountFor = (request: any) => matches.filter((match) => String(match.requestId) === String(request.id)).length;
+  const requestListMetrics = [
+    { label: 'Total requests', value: requests.length, tone: 'blue' },
+    { label: 'In progress', value: requests.filter((item) => isActiveRequestStatus(item.status)).length, tone: 'sky' },
+    { label: 'Candidates ready', value: requests.filter((item) => requestCountFor(item) > 0).length, tone: 'teal' },
+    { label: 'Offers in progress', value: requests.filter(hasOfferInProgress).length, tone: 'lavender' },
+    { label: 'Hired', value: requests.filter((item) => Number(item.filledCount || 0) > 0 || isHiredRequestStatus(item.status)).length, tone: 'green' }
+  ];
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "24px", maxWidth: "1200px", margin: "0 auto", padding: "32px" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}>
+    <div className="my-requests-page" style={{ display: "flex", flexDirection: "column", gap: "22px", maxWidth: "1320px", margin: "0 auto", padding: "clamp(16px, 3vw, 34px)" }}>
+      <div className="my-requests-heading" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 20 }}>
         <div>
           <h1 style={{ fontSize: "28px", fontWeight: 800, color: "#0F172A", margin: "0 0 8px 0" }}>My Requests</h1>
-          <p style={{ color: "#64748B", margin: 0 }}>Track and manage all your talent service requests.</p>
+          <p style={{ color: "#64748B", margin: 0 }}>Track your hiring requests, follow candidate progress and manage every engagement with Kongila.</p>
         </div>
+        {onCreateRequest && <button type="button" className="request-create-button" onClick={onCreateRequest}><span>＋</span> Create New Request</button>}
       </div>
 
+      <section className="request-list-metrics" aria-label="Request portfolio summary">{requestListMetrics.map((item) => <div className={`request-list-metric request-list-metric--${item.tone}`} key={item.label}><span>{item.label}</span><strong>{item.value}</strong></div>)}</section>
+
       {/* Controls */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "16px" }}>
-        <div style={{ display: "flex", gap: "8px", background: "#F1F5F9", padding: "4px", borderRadius: "12px" }}>
-          {["All", "Active", "Hired", "Closed/Cancelled"].map((tab) => (
+      <div className="request-list-controls" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "16px" }}>
+        <div className="request-filter-tabs" role="tablist" aria-label="Filter requests">
+          {["All", "Active", "Candidates Ready", "Interviews", "Offers", "Hired", "Closed/Cancelled"].map((tab) => (
             <button
               key={tab}
               onClick={() => setActiveTab(tab as any)}
               style={{
-                padding: "8px 16px",
+                padding: "9px 13px",
                 borderRadius: "8px",
                 fontSize: "14px",
                 fontWeight: 600,
                 border: "none",
                 cursor: "pointer",
-                background: activeTab === tab ? "#FFFFFF" : "transparent",
-                color: activeTab === tab ? "#0F172A" : "#64748B",
+                background: activeTab === tab ? "#EDF4FF" : "transparent",
+                color: activeTab === tab ? "#164A91" : "#64748B",
                 boxShadow: activeTab === tab ? "0 1px 3px rgba(0,0,0,0.1)" : "none",
                 transition: "all 0.2s"
               }}
@@ -1207,7 +1255,7 @@ export default function MyRequestsPanel({
           ))}
         </div>
         
-        <div style={{ position: "relative", width: "300px" }}>
+        <div className="request-search" style={{ position: "relative", width: "300px" }}>
           <span style={{ position: "absolute", left: "12px", top: "50%", transform: "translateY(-50%)", color: "#64748B", fontSize: "14px" }}>🔍</span>
           <input
             type="text"
@@ -1228,10 +1276,11 @@ export default function MyRequestsPanel({
       </div>
 
       {/* Grid */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: "24px" }}>
+      <div className="request-card-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: "18px" }}>
         {filteredRequests.map((req: any) => (
           <Card 
             key={req.id} 
+            className="request-portfolio-card"
             style={{ display: "flex", flexDirection: "column", cursor: "pointer", transition: "transform 0.2s, box-shadow 0.2s" }}
             onClick={() => setDetailsViewRequestId(req.id)}
           >
@@ -1255,19 +1304,19 @@ export default function MyRequestsPanel({
                     </span>
                   )}
                   <div style={{ fontSize: "13px", color: "#64748B", marginTop: "4px" }}>
-                    {req.referenceNumber || req.id}
+                  {req.serviceType && <span className="request-service-tag">{req.serviceType}</span>}<br />{req.referenceNumber || req.id}
                     {req.groupSize > 1 && (
                       <span> · role {req.groupPosition} of {req.groupSize} · separate request</span>
                     )}
                   </div>
                 </div>
               </div>
-              <span style={{ padding: "4px 10px", borderRadius: "20px", fontSize: "12px", fontWeight: 600, background: "#F1F5F9", color: "#475569" }}>
+              <span className="request-status-badge" style={{ padding: "5px 10px", borderRadius: "20px", fontSize: "12px", fontWeight: 700, background: requestStatusTone(req.status).background, color: requestStatusTone(req.status).color }}>
                 {clientStatusView(req.status).label}
               </span>
             </div>
 
-            <div style={{ display: "flex", gap: "16px", marginBottom: "16px", flexWrap: "wrap" }}>
+            <div className="request-card-facts" style={{ display: "flex", gap: "16px", marginBottom: "16px", flexWrap: "wrap" }}>
               <div>
                 <div style={{ fontSize: "11px", color: "#64748B", textTransform: "uppercase", marginBottom: "4px" }}>Hired / requested</div>
                 <div style={{ fontSize: "14px", fontWeight: 600 }}>{req.filledCount || 0} / {requestHeadcount(req)}</div>
@@ -1297,8 +1346,8 @@ export default function MyRequestsPanel({
               const closed = isClosedRequestStatus(req.status);
               return (
                 <div style={{ marginBottom: "16px" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: "#64748B", marginBottom: "6px" }}>
-                    <span>{closed ? "Closed" : view.label}</span>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: "#64748B", marginBottom: "8px" }}>
+                    <span>{closed ? "Closed" : `${view.label}${view.label === 'Candidates Ready' ? ` · ${requestCountFor(req)} candidates presented` : ''}`}</span>
                     {!closed && <span>{view.pct}%</span>}
                   </div>
                   <div aria-label={`Hiring pipeline: ${closed ? "Closed" : view.label}`} style={{ display: "grid", gridTemplateColumns: `repeat(${CLIENT_JOURNEY_STEPS.length}, minmax(0, 1fr))`, gap: "4px" }}>
@@ -1307,7 +1356,7 @@ export default function MyRequestsPanel({
                       const current = !closed && index === view.step;
                       return (
                         <div key={step} style={{ minWidth: 0 }}>
-                          <div style={{ height: "5px", borderRadius: "999px", background: reached ? "#4F46E5" : "#E2E8F0" }} />
+                          <div style={{ height: "6px", borderRadius: "999px", background: reached ? (current ? "#3775C8" : "#47A17D") : "#E7EBF1" }} />
                           <div style={{ marginTop: "5px", fontSize: "9px", lineHeight: 1.2, color: current ? "#3730A3" : "#64748B", fontWeight: current ? 700 : 500, overflowWrap: "anywhere" }}>
                             {step}
                           </div>
@@ -1320,7 +1369,7 @@ export default function MyRequestsPanel({
             })()}
 
             <div style={{ marginTop: "auto", paddingTop: "16px", borderTop: "1px solid #E2E8F0", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div style={{ fontSize: "13px", color: "#4F46E5", fontWeight: 600 }}>View Details</div>
+              <div style={{ fontSize: "13px", color: "#315F9D", fontWeight: 700 }}>View Request</div>
               <span style={{ color: "#4F46E5", fontSize: "16px" }}>→</span>
             </div>
           </Card>

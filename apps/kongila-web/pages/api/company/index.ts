@@ -1,5 +1,10 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { getRequestUser, getCompany, updateCompany } from '@kongila/database';
+import {
+  getRequestUser,
+  getCompany,
+  updateCompany,
+  requireClientPermission
+} from '@kongila/database';
 
 /**
  * A client's own company.
@@ -12,6 +17,12 @@ import { getRequestUser, getCompany, updateCompany } from '@kongila/database';
  *
  * GET
  * PATCH { organization?, profile?, settings? }
+ *
+ * Editing the company is behind company.manage: the account belongs to the
+ * company, and a colleague invited to look at invoices has no business
+ * renaming it. Editing your own contact details and notification settings is
+ * not — those are yours whatever your access level — so the two halves of a
+ * PATCH are checked separately rather than the route being gated whole.
  */
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   const actor = await getRequestUser(req);
@@ -25,6 +36,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   if (req.method === 'PATCH' || req.method === 'POST') {
     const body = (req.body || {}) as Record<string, any>;
+
+    const touchesCompany =
+      body.organization && Object.keys(body.organization).length > 0;
+    if (touchesCompany) {
+      const refused = requireClientPermission(actor, 'company.manage');
+      if (refused) return res.status(refused.status).json({ error: refused.error });
+    }
+
     const result = await updateCompany(actor, {
       organization: body.organization,
       profile: body.profile,

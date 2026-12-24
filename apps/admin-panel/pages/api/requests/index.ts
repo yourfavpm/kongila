@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { requirePermission, getRequestUser, getSupabaseClient } from '@kongila/database';
+import { requirePermission, getRequestUser, getSupabaseClient, recordAudit,
+  stageSinceByRequest, lastActivityByRequest } from '@kongila/database';
 import { coerceRequestStatus, normalizeRequestStatus } from '@kongila/workflows';
 import { canAccessRequest, visibleRequestsForActor } from '@kongila/database';
 
@@ -64,7 +65,32 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (error) return res.status(500).json({ error: error.message });
     try {
       const visibleRequests = await visibleRequestsForActor(supabase, actor, data || []);
-      return res.status(200).json({ requests: visibleRequests.map(toRequest) });
+      const rows = visibleRequests.map(toRequest);
+
+      /**
+       * How long each request has been where it is, and when it last moved.
+       *
+       * Two queries for the whole page rather than two per row. The board
+       * needs both on every card, and a lookup per card is a board that
+       * takes a second per request to paint.
+       *
+       * A request with nothing recorded is simply absent from the maps and
+       * falls back to the date it was raised, which is the honest answer for
+       * something that has never moved.
+       */
+      const ids = rows.map((row: any) => String(row.id));
+      const [stageSince, lastActivity] = await Promise.all([
+        stageSinceByRequest(ids),
+        lastActivityByRequest(ids)
+      ]);
+
+      return res.status(200).json({
+        requests: rows.map((row: any) => ({
+          ...row,
+          stageSince: stageSince.get(String(row.id)) || row.createdAt || null,
+          lastActivityAt: lastActivity.get(String(row.id)) || row.createdAt || null
+        }))
+      });
     } catch (visibilityError: any) {
       console.error('[admin api/requests] request ownership lookup failed:', visibilityError.message);
       return res.status(500).json({ error: 'Could not verify request ownership.' });
@@ -103,15 +129,15 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
     if (updatedRow) {
       row = updatedRow;
-      const { error: auditError } = await supabase.from('audit_logs').insert({
-        actor: actor.email || actor.userId,
+      // Against the request, so it shows on its timeline. The raw insert
+      // this replaces named no entity, so the first thing that ever happens
+      // to a request was invisible to its own history.
+      await recordAudit(actor, {
         action: 'Request Opened',
-        details: `Request ${row.id} moved from New Request to Reviewing when opened.`,
-        timestamp: new Date().toISOString()
+        details: 'Moved from New Request to Reviewing when opened.',
+        entityType: 'request',
+        entityId: String(row.id)
       });
-      if (auditError) {
-        console.warn('[admin api/requests] request-open audit entry not written:', auditError.message);
-      }
     } else {
       const { data: latestRow, error: reloadError } = await supabase
         .from('talent_requests').select('*').eq('id', row.id).maybeSingle();

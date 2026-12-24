@@ -14,6 +14,7 @@
  */
 
 import { getSupabaseClient } from './index';
+import { recordAudit } from './audit';
 import type { RequestActor as Actor } from './scope';
 import { notifyAdmins } from './notify';
 
@@ -127,6 +128,12 @@ export async function submitTalentReview(
     });
     warnings.push(...notified.warnings);
   }
+
+  await recordAudit(actor, {
+    action: 'Submit Talent Review',
+    details: `Recorded a review of candidate ${input.talentId}.`,
+    entityType: 'talent', entityId: String(input.talentId)
+  });
 
   return {
     ok: true,

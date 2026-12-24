@@ -31,13 +31,23 @@ export default function ContractPreparation({
   offerId,
   roleTitle,
   onExecuted,
-  onClose
+  onClose,
+  onLoaded
 }: {
   contractId?: string | null;
   offerId?: string | null;
   roleTitle?: string | null;
   onExecuted?: (contractId: string) => void;
   onClose?: () => void;
+  /**
+   * The documents, each time they are read.
+   *
+   * The workspace header offers preview and download, and the signed URLs
+   * those need are only issued by this fetch. Handing them up beats the
+   * page making the same authenticated call a second time to build two
+   * links.
+   */
+  onLoaded?: (detail: any) => void;
 }) {
   const [id, setId] = useState<string | null>(contractId || null);
   const [detail, setDetail] = useState<any | null>(null);
@@ -53,6 +63,7 @@ export default function ContractPreparation({
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body?.error || 'That contract could not be loaded.');
       setDetail(body);
+      onLoaded?.(body);
       setError('');
       if (body.warnings?.length) setNotice(body.warnings);
     } catch (cause: any) {

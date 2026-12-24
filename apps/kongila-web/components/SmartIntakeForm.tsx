@@ -12,7 +12,8 @@ import {
   MAX_ROLES_PER_REQUEST,
   MAX_COUNT_PER_ROLE
 } from '@kongila/shared-types';
-import { TIMEZONE_OPTIONS } from '@kongila/utils';
+import { searchTimeZones, timeZoneLabel, searchCurrencies, currencyByCode } from '@kongila/utils';
+import SearchableSelect from './SearchableSelect';
 import { COUNTRIES_AND_CODES } from '../lib/onboarding-constants';
 
 interface SmartIntakeFormProps {
@@ -1237,43 +1238,76 @@ export default function SmartIntakeForm({ currentUser, initialServiceType, onCom
         <input type="date" className="form-input" value={formData.startDate || ''} onChange={e => updateForm('startDate', e.target.value)} />
       </div>
       <div className="form-group">
-        {/* Free text before, so a client typed "EST, GMT" and nothing could
-            line those up against a candidate's zone. Same shared list the
-            candidate picks from, and more than one may be chosen. */}
-        <label className="form-label">Preferred Timezones</label>
-        <select
-          className="form-select"
+        {/* Free text first, so a client typed "EST, GMT" and nothing could
+            line those up against a candidate's zone. Then a curated list of
+            seventy, which is the right thing to show first and the wrong
+            thing to be limited to: a client in Reykjavik found nothing and
+            picked something approximately right.
+
+            Every zone the runtime knows is searchable now, about four
+            hundred, with Kongila's own first and the offset on each row. */}
+        <label className="form-label" htmlFor="preferred-timezones">Preferred Timezones</label>
+        <SearchableSelect
+          id="preferred-timezones"
           multiple
-          size={8}
           value={formData.preferredTimezones || []}
-          onChange={e => updateForm(
-            'preferredTimezones',
-            Array.from(e.target.selectedOptions).map(o => o.value)
-          )}
-        >
-          {TIMEZONE_OPTIONS.map(tz => (
-            <option key={tz.value} value={tz.value}>{tz.label}</option>
-          ))}
-        </select>
+          onChange={(zones: string[]) => updateForm('preferredTimezones', zones)}
+          search={timezoneSearch}
+          labelFor={timeZoneLabel}
+          placeholder="Search a city, country or offset — Lagos, +01:00, GMT"
+          aria-label="Preferred timezones"
+        />
         <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '6px' }}>
-          Hold Ctrl (Cmd on a Mac) to choose more than one. Leave empty if any timezone works.
+          Pick as many as work for you. Leave it empty if any timezone is fine.
         </div>
       </div>
     </div>
   );
 
+  /**
+   * The adapters between the data and the dropdown.
+   *
+   * The ranking lives with the data it ranks — "lagos" finding Lagos before
+   * Pago Pago is a timezone question, not a dropdown question — and the cap
+   * is what stops one keystroke rendering four hundred rows.
+   */
+  const timezoneSearch = React.useCallback((query: string) =>
+    searchTimeZones(query, { limit: 80 }).map(zone => ({
+      value: zone.value,
+      label: zone.label,
+      group: zone.common ? 'Common for remote teams' : 'All timezones'
+    })), []);
+
+  const currencySearch = React.useCallback((query: string) =>
+    searchCurrencies(query, { limit: 80 }).map(entry => ({
+      value: entry.code,
+      label: `${entry.code} — ${entry.name}`,
+      hint: entry.symbol,
+      group: entry.common ? 'Commonly used' : 'All currencies'
+    })), []);
+
+  const currencyLabel = React.useCallback((code: string) => {
+    const found = currencyByCode(code);
+    return found ? `${found.code} — ${found.name}` : code;
+  }, []);
+
   const renderStep4 = () => (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       <h3 style={{ fontSize: '18px', marginBottom: '8px', color: 'var(--text-primary)' }}>Budget Options</h3>
       <div className="form-group">
-        <label className="form-label">Currency</label>
-        <select className="form-select" value={formData.currency || 'USD'} onChange={e => updateForm('currency', e.target.value)}>
-          <option value="USD">USD</option>
-          <option value="CAD">CAD</option>
-          <option value="GBP">GBP</option>
-          <option value="EUR">EUR</option>
-          <option value="AUD">AUD</option>
-        </select>
+        {/* Five options, which meant a budget agreed in naira, rupees or
+            dirhams was entered as one of five currencies it was not. The
+            number recorded was then never the number agreed. */}
+        <label className="form-label" htmlFor="budget-currency">Currency</label>
+        <SearchableSelect
+          id="budget-currency"
+          value={formData.currency || 'USD'}
+          onChange={(code: string) => updateForm('currency', code || 'USD')}
+          search={currencySearch}
+          labelFor={currencyLabel}
+          placeholder="Search a code or a country — NGN, naira, rupee"
+          aria-label="Budget currency"
+        />
       </div>
       <div className="form-group" style={{ opacity: formData.budgetUnknown ? 0.5 : 1 }}>
         <label className="form-label">Min Budget/month ({formData.currency})</label>

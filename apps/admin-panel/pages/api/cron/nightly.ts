@@ -3,8 +3,10 @@ import {
   ageInvoices,
   checkDocumentExpiry,
   activateDueContracts,
+  advanceEngagementLifecycle,
   alertUpcomingInvoices,
   issueDueRecurringInvoices,
+  expireLapsedOffers,
   secretsMatch,
   bearerFrom
 } from '@kongila/database';
@@ -96,6 +98,25 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     contracts = { error: error?.message || 'The contract activation pass threw.' };
   }
 
+  // Engagements that were activated ahead of their start date, and have now
+  // reached it.
+  //
+  // Activating early is the normal case: the assignment is created as
+  // `pending_start` and the contract deliberately stays `fully_signed` until
+  // the work begins. `advance_engagement_lifecycle` promotes both on the
+  // morning it does — and until now nothing called it, so they never moved.
+  // The engagement showed under active work, because those views count
+  // `pending_start` as live, while the contract module, the client portal
+  // and the Activate button all went on reading `fully_signed`.
+  let engagements: any = null;
+  try {
+    const result = await advanceEngagementLifecycle();
+    engagements = { started: result.started, converted: result.converted };
+    warnings.push(...(result.warnings || []));
+  } catch (error: any) {
+    engagements = { error: error?.message || 'The engagement lifecycle pass threw.' };
+  }
+
   // What is about to fall due, so somebody raises it. A recurring
   // engagement quietly stops being invoiced the moment nobody remembers to
   // run the month, and the first sign is a revenue figure that looks low.
@@ -120,7 +141,21 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     recurring = { error: error?.message || 'The recurring invoice pass threw.' };
   }
 
+  // Offers the candidate never answered. talent_response_deadline has been
+  // set since dispatch existed and nothing ever read it, so a lapsed offer
+  // stayed at 'sent_to_talent' for ever: the role's headcount stayed
+  // occupied, the client's screen said the candidate was still deciding
+  // months later, and the queue filled with rows nobody could action.
+  let offers: any = null;
+  try {
+    const result = await expireLapsedOffers(now);
+    offers = result.ok ? result.data : { error: result.error };
+    warnings.push(...(result.warnings || []));
+  } catch (error: any) {
+    offers = { error: error?.message || 'The offer expiry pass threw.' };
+  }
+
   return res.status(200).json({
-    ranAt: now.toISOString(), invoices, documents, contracts, upcoming, recurring, warnings
+    ranAt: now.toISOString(), invoices, documents, contracts, engagements, upcoming, recurring, offers, warnings
   });
 }

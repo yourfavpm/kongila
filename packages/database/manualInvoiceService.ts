@@ -22,7 +22,7 @@
 
 import { getSupabaseClient } from './index';
 import type { RequestActor as Actor } from './scope';
-import { recordAudit } from './audit';
+import { recordAudit, SYSTEM_ACTOR } from './audit';
 import { notifyUsers, notifyFinance } from './notify';
 import { invoicePdfFor, sendInvoice } from './invoiceDelivery';
 import { canManageInvoices, canManageContractInvoice } from './invoiceAccess';
@@ -796,6 +796,13 @@ export async function issueDueRecurringInvoices(
       reason: `${issued.length} recurring invoice${issued.length === 1 ? '' : 's'} issued today.`
     } as any).catch(() => undefined);
   }
+
+  // The nightly recurring run. `actor` is null when the cron calls it.
+  await recordAudit(actor || SYSTEM_ACTOR, {
+    action: 'Issue Recurring Invoices',
+    details: `Issued ${issued.length} recurring invoice(s).`,
+    entityType: 'invoice'
+  });
 
   return { ok: true, status: 200, data: { issued: issued.length, invoices: issued, skipped }, warnings };
 }

@@ -13,6 +13,7 @@
  */
 
 import { getSupabaseClient } from './index';
+import { recordAudit } from './audit';
 import type { RequestActor as Actor } from './scope';
 
 export interface CompanyResult<T = any> {
@@ -190,6 +191,12 @@ export async function updateCompany(
       .from('client_profiles').update(profilePatch).eq('id', profile.id);
     if (error) return fail(500, `Your details were not saved: ${error.message}`);
   }
+
+  await recordAudit(actor, {
+    action: 'Update Company Details',
+    details: `Changed the company profile for ${profile.id}.`,
+    entityType: 'organization', entityId: String(profile.organization_id || profile.id)
+  });
 
   return getCompany(actor);
 }

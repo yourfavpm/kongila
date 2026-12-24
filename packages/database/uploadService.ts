@@ -73,6 +73,46 @@ export const UPLOAD_KINDS = {
       'text/plain', 'text/csv'
     ]
   },
+  /**
+   * Stage 4 evidence: four photographs of where the candidate works.
+   *
+   * The candidate's own folder, and images only — the stage asks for
+   * photographs, and allowing documents here would make it another place to
+   * put a CV. Ten megabytes covers a phone photo without needing the
+   * candidate to compress anything, which they would not do.
+   */
+  remote_readiness_evidence: {
+    bucket: 'documents',
+    folder: (actor: Actor) => `${actor.talentProfileId || actor.userId}/remote-readiness`,
+    allow: (actor: Actor) => actor.kind === 'talent',
+    maxBytes: 10 * 1024 * 1024,
+    types: ['image/png', 'image/jpeg', 'image/webp', 'image/heic']
+  },
+
+  /**
+   * A client's supporting document on an offer.
+   *
+   * The client's own folder, so one company cannot write over another's.
+   * Operations may upload here too, because a reviewer sometimes receives a
+   * document by email and needs it on the offer rather than in their inbox.
+   * Not the candidate: the candidate is shown the terms, not the commercial
+   * paperwork behind them.
+   */
+  offer_attachment: {
+    bucket: 'documents',
+    folder: (actor: Actor) => `offer-attachments/${actor.userId}`,
+    allow: (actor: Actor) => actor.kind === 'client' || actor.kind === 'admin',
+    maxBytes: 15 * 1024 * 1024,
+    types: [
+      'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'text/plain', 'text/csv',
+      'image/png', 'image/jpeg', 'image/webp'
+    ]
+  },
+
   compliance_document: {
     bucket: 'compliance-documents',
     folder: () => 'templates',

@@ -171,6 +171,12 @@ export async function createContractDocuments(
     return fail(500, `The contract documents were not created: ${error.message}`);
   }
 
+  await recordAudit(actor, {
+    action: 'Create Contract Documents',
+    details: `Created ${rows.length} contract document(s) for ${input.contractId}.`,
+    entityType: 'contract', entityId: String(input.contractId)
+  });
+
   return { ok: true, status: 201, data: { created: rows.length } };
 }
 
@@ -496,6 +502,12 @@ export async function viewContractDocument(
     row.status = 'viewed';
     row.viewed_at = now;
   }
+
+  await recordAudit(actor, {
+    action: 'View Contract Document',
+    details: `Opened the contract document for ${input.contractId}.`,
+    entityType: 'contract', entityId: String(input.contractId)
+  });
 
   return { ok: true, status: 200, data: { ...toRow(row), contractId: String(input.contractId) } };
 }

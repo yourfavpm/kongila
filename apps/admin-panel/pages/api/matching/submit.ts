@@ -44,7 +44,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // The page sends `id` for the candidate. Both spellings are taken
     // so the route does not depend on which one a caller uses.
     candidates: (Array.isArray(body.candidates) ? body.candidates : [])
-      .map((c: any) => ({ talentId: c?.talentId ?? c?.id, score: c?.score, breakdown: c?.breakdown }))
+      .map((c: any) => ({ talentId: c?.talentId ?? c?.id, score: c?.score, breakdown: c?.breakdown, overrideReason: c?.overrideReason ?? body.overrideReason }))
   });
 
   if (!result.ok) return res.status(result.status).json({ error: result.error });

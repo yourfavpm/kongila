@@ -44,12 +44,39 @@ const SUPER_ADMIN_ROLES = ['super_admin', 'superadmin'];
 // email is worse than no button. `renderBrandedEmail` drops the action when
 // the URL is absent.
 
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1', '[::1]']);
+const warnedAbout = new Set<string>();
+
 function portalBase(variable: string): string | undefined {
   const raw = String(process.env[variable] || '').trim();
   if (!raw) return undefined;
   try {
     const url = new URL(raw);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
+
+    /**
+     * A localhost link in a real email reaches nobody.
+     *
+     * This is the single easiest thing to get wrong on a deployment,
+     * because the value is correct on the machine it was copied from. The
+     * admin panel composes the client's emails, so the admin deployment
+     * needs NEXT_PUBLIC_SITE_URL pointing at the *client* portal, not at
+     * itself — which is not obvious from the variable's name.
+     *
+     * Warned once per variable rather than per email, and only outside
+     * development, where localhost is the correct answer.
+     */
+    if (process.env.NODE_ENV === 'production'
+      && LOCAL_HOSTS.has(url.hostname)
+      && !warnedAbout.has(variable)) {
+      warnedAbout.add(variable);
+      console.warn(
+        `[notify] ${variable} is set to ${raw}, so links in outgoing email `
+        + 'point at localhost and will not open for the recipient. Set it to '
+        + 'the public URL of the portal this link should open.'
+      );
+    }
+
     return raw.replace(/\/+$/, '');
   } catch {
     return undefined;

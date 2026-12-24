@@ -85,15 +85,18 @@ export const UNMEASURED_DIMENSIONS = DROPPED_DIMENSIONS;
 
 export const GRADE_THRESHOLDS = { 'A+': 85, A: 75, B: 65 } as const;
 
-export function gradeForScore(score: number): VettingGrade {
-  if (score >= GRADE_THRESHOLDS['A+']) return 'A+';
-  if (score >= GRADE_THRESHOLDS.A) return 'A';
-  if (score >= GRADE_THRESHOLDS.B) return 'B';
+export type GradeThresholds = { 'A+': number; A: number; B: number };
+
+export function gradeForScore(score: number, thresholds: GradeThresholds = GRADE_THRESHOLDS): VettingGrade {
+  if (score >= thresholds['A+']) return 'A+';
+  if (score >= thresholds.A) return 'A';
+  if (score >= thresholds.B) return 'B';
   return 'Reject';
 }
 
 export function calculateCompositeVettingGrade(
-  scores: Partial<VettingScoresInput> | null | undefined
+  scores: Partial<VettingScoresInput> | null | undefined,
+  thresholds: GradeThresholds = GRADE_THRESHOLDS
 ): { score: number; grade: VettingGrade } {
   const total = COMPOSITE_WEIGHTS.reduce((sum, dimension) => {
     const raw = Number(scores?.[dimension.key] ?? 0);
@@ -102,7 +105,7 @@ export function calculateCompositeVettingGrade(
   }, 0);
 
   const score = Math.round(total);
-  return { score, grade: gradeForScore(score) };
+  return { score, grade: gradeForScore(score, thresholds) };
 }
 
 /**
@@ -145,7 +148,8 @@ function hasScore(raw: unknown): boolean {
 }
 
 export function vettingScoreState(
-  scores: Partial<VettingScoresInput> | null | undefined
+  scores: Partial<VettingScoresInput> | null | undefined,
+  thresholds: GradeThresholds = GRADE_THRESHOLDS
 ): VettingScoreState {
   const scoredDimensions: Array<keyof VettingScoresInput> = [];
   const missingDimensions: Array<keyof VettingScoresInput> = [];
@@ -157,7 +161,7 @@ export function vettingScoreState(
 
   const isScored = scoredDimensions.length > 0;
   const isFullyScored = missingDimensions.length === 0;
-  const computed = calculateCompositeVettingGrade(scores);
+  const computed = calculateCompositeVettingGrade(scores, thresholds);
 
   return {
     scoredDimensions,
