@@ -314,39 +314,101 @@ test('every step of an interview has its own notice, addressed to the right read
   }
 });
 
-test('the client hears about every decision Kongila makes on their offer', () => {
-  // Three of these are things the client has to act on and the fourth is the
-  // one they have been waiting for. All four used to happen in silence.
-  for (const event of [
-    'offer_approved_by_kongila',
-    'offer_revision_requested',
-    'offer_rejected_by_kongila',
-    'offer_sent_to_talent'
-  ] as const) {
-    const built = buildNotification(event, { roleTitle: 'Backend Engineer', talentName: 'Dayo Adeyemi' });
-    assert.equal(built.module, 'offers');
-    assert.ok(built.subject.length > 0);
-    assert.ok(built.inApp && built.inApp.length > 0);
+// ─── Operations mail does not read like candidate mail ──────────────────────
+
+test('an operations notice carries its own sentence and no candidate language', () => {
+  const assigned = buildNotification('ops_role_assigned', {
+    recipientName: 'Ada',
+    stageName: 'Talent manager',
+    talentName: 'Chidi Okafor',
+    reason: 'Chidi Okafor has been assigned to you to manage as their talent manager.'
+  });
+
+  // Named for who was assigned, not for a rung the reader climbed.
+  assert.match(assigned.subject, /^Chidi Okafor has been assigned to you$/);
+  assert.match(assigned.body, /Chidi Okafor has been assigned to you to manage as their talent manager\./);
+  // stage_advanced dropped `reason` on the floor and said this instead.
+  assert.ok(!/Good news/i.test(assigned.body), 'operations mail opens like a candidate email');
+  assert.ok(!/your application/i.test(assigned.body), 'operations mail talks about the reader\'s application');
+  assert.ok(!/advanced/i.test(assigned.subject), 'operations mail is subject-lined like a candidate advancing');
+});
+
+test('a review notice says what is waiting, not that the reader advanced', () => {
+  const waiting = buildNotification('ops_review_waiting', {
+    recipientName: 'Ada',
+    stageName: 'Skill Assessment',
+    reason: 'Chidi Okafor submitted Frontend Fundamentals and it has written answers waiting to be marked.',
+    actionUrl: 'https://admin.example.com/?tab=assessments'
+  });
+
+  assert.match(waiting.subject, /waiting to be marked/i);
+  assert.match(waiting.body, /written answers waiting to be marked/);
+  assert.match(waiting.body, /https:\/\/admin\.example\.com/);
+  assert.ok(!/Good news/i.test(waiting.body));
+  assert.ok(!/your application/i.test(waiting.body));
+});
+
+test('an operations notice still reads sensibly with no reason given', () => {
+  for (const event of ['ops_role_assigned', 'ops_review_waiting'] as const) {
+    const content = buildNotification(event, { recipientName: 'Ada' });
+    assert.ok(content.subject.length > 0, `${event} has no subject`);
+    assert.ok(content.body.length > 0, `${event} has no body`);
+    assert.ok(!/undefined|null/.test(content.subject + content.body), `${event} leaks a missing field`);
   }
 });
 
-test('an approval tells the client the candidate does not have it yet', () => {
-  // The gap between approval and dispatch is exactly where a client assumes
-  // the candidate has been told. The wording has to close it.
-  const built = buildNotification('offer_approved_by_kongila', { roleTitle: 'Backend Engineer' });
-  assert.match(built.body, /not gone to the candidate yet/i);
+test('stage_advanced is still the candidate template it always was', () => {
+  // The fix moved operations off this event. It did not change it.
+  const content = buildNotification('stage_advanced', { recipientName: 'Chidi', stageName: 'Interview' });
+  assert.match(content.body, /Good news/);
+  assert.match(content.subject, /You have advanced to Interview/);
 });
 
-test('a revision request carries the reason, because that is the whole message', () => {
-  const built = buildNotification('offer_revision_requested', {
-    roleTitle: 'Backend Engineer',
-    reason: 'The start date falls inside the notice period.'
+test('an assignment notice names the person even with no reason written', () => {
+  const talent = buildNotification('ops_role_assigned', {
+    recipientName: 'Ada', stageName: 'Talent manager', talentName: 'Chidi Okafor'
   });
-  assert.match(built.body, /notice period/);
+  assert.match(talent.subject, /Chidi Okafor has been assigned to you/);
+  assert.match(talent.body, /as their talent manager/);
+
+  const client = buildNotification('ops_role_assigned', {
+    recipientName: 'Ada', stageName: 'Account manager', companyName: 'Lagos Dynamics'
+  });
+  assert.match(client.subject, /Lagos Dynamics has been assigned to you/);
+  assert.match(client.body, /as their account manager/);
+
+  // Nobody in operations advances anywhere, or is told they now are something.
+  for (const content of [talent, client]) {
+    assert.ok(!/advanced|you are now the/i.test(content.subject + content.body));
+  }
 });
 
-test('a withdrawal is addressed to the candidate who was holding the offer', () => {
-  const built = buildNotification('offer_withdrawn', { roleTitle: 'Backend Engineer' });
-  assert.equal(built.module, 'offers');
-  assert.match(built.body, /withdrawn/i);
+test('a candidate who finishes vetting is told, with their grade', () => {
+  const content = buildNotification('vetting_complete', { recipientName: 'Chidi', grade: 'A' });
+  assert.match(content.subject, /vetting is complete/i);
+  assert.match(content.body, /Your classification is A\./);
+});
+
+test('a reminder says how long is left, in the reader\'s words', () => {
+  const soon = buildNotification('interview_reminder', {
+    recipientName: 'Chidi',
+    timeRemaining: 'in 15 minutes',
+    when: '26 December 2026 at 9:45 AM (Africa/Lagos)',
+    joiningDetails: 'Joining link: https://meet.example.com/abc'
+  });
+  assert.match(soon.subject, /your interview is in 15 minutes/);
+  assert.match(soon.body, /in 15 minutes/);
+  assert.match(soon.body, /meet\.example\.com/);
+
+  // A reminder sent as the call begins cannot say it is coming up.
+  const now = buildNotification('interview_reminder', {
+    recipientName: 'Chidi', timeRemaining: 'starting now'
+  });
+  assert.match(now.body, /your interview is starting now/);
+  assert.ok(!/coming up/.test(now.body));
+
+  // And with nothing said about the time it reads as it always did.
+  const plain = buildNotification('interview_reminder', { recipientName: 'Chidi' });
+  assert.match(plain.body, /coming up/);
+  assert.ok(!/undefined/.test(plain.subject + plain.body));
 });

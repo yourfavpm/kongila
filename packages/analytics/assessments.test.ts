@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   resultStanding, displayScore, assessmentPerformance, assessmentMetrics,
   matchesAssessmentFilters, sortAssessments, submissionCounts, popularAssessments,
-  distinctValues, EMPTY_ASSESSMENT_FILTERS, STANDING_LABELS
+  assessmentValues, EMPTY_ASSESSMENT_FILTERS, STANDING_LABELS
 } from './assessments.ts';
 
 const A = (id: string, over: any = {}) => ({
@@ -187,5 +187,5 @@ test('popular is empty when nothing has been sat, rather than listing zeros', ()
 test('distinct values offers only options that exist, sorted, no blanks', () => {
   const rows = [A('a1', { role_targeted: 'Backend' }), A('a2', { role_targeted: 'Frontend' }),
                 A('a3', { role_targeted: 'Backend' }), A('a4', { role_targeted: null })];
-  assert.deepEqual(distinctValues(rows, 'role_targeted'), ['Backend', 'Frontend']);
+  assert.deepEqual(assessmentValues(rows, 'role_targeted'), ['Backend', 'Frontend']);
 });

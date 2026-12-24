@@ -131,6 +131,15 @@ export function editIsSafe(
 export interface QuestionSnapshot {
   id: string;
   type: string;
+  /**
+   * The category the question came from.
+   *
+   * The scorer filters a question set down to the categories the
+   * assessment picked, because the bank is shared. A snapshot that left
+   * this out was filtered down to nothing, so there were no marks to earn
+   * and every marked paper scored zero.
+   */
+  category_id: string | null;
   question_text: string;
   options: unknown;
   scoring_weight: number;
@@ -157,6 +166,7 @@ export function snapshotQuestions(questions: BankQuestion[]): QuestionSnapshot[]
       const snapshot: QuestionSnapshot = {
         id: String(q.id),
         type: String(q.type ?? ''),
+        category_id: q.category_id == null ? null : String(q.category_id),
         question_text: String(q.question_text ?? ''),
         options: q.options ?? null,
         // The same fallbacks the scorer applies, resolved once here so the

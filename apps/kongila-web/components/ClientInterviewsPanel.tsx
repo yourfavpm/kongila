@@ -44,9 +44,15 @@ export default function ClientInterviewsPanel({ currentUser, preferredTimezone, 
 
   const upcomingInterviews = sortedInterviews.filter(iv => isConfirmedInterview(iv.status as string) && interviewStartMs(iv) >= now.getTime());
   const inflightInterviews = sortedInterviews.filter(iv => isOpenInterview(iv.status as string) && !awaitingClientAnswer(iv));
+  // 'held' and 'no_show' were missing from this list, and an interview in
+  // either stage is no longer confirmed, so it failed the second test too.
+  // The moment operations marked an interview held it fell out of Upcoming,
+  // out of Being arranged, and never arrived in Past: every tab read zero
+  // and the client's own interview vanished until the evaluation was
+  // recorded days later.
   const pastInterviews = sortedInterviews.filter(iv => {
     const stage = normalizeInterviewStage(iv.status as string);
-    return ['completed', 'cancelled', 'talent_declined', 'admin_declined', 'expired'].includes(stage)
+    return ['held', 'no_show', 'completed', 'cancelled', 'talent_declined', 'admin_declined', 'expired'].includes(stage)
       || (isConfirmedInterview(iv.status as string) && interviewStartMs(iv) < now.getTime());
   }).reverse();
   const completedCount = sortedInterviews.filter(iv => normalizeInterviewStage(iv.status as string) === 'completed').length;
@@ -112,7 +118,10 @@ export default function ClientInterviewsPanel({ currentUser, preferredTimezone, 
       const response = await apiFetch('/api/interviews/rate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ interviewId: selectedInterview.id, rating: clientRating, feedback: clientFeedback }) });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload?.error || `Could not save the rating (${response.status}).`);
-      setInterviews?.(interviews.map(i => i.id === selectedInterview.id ? { ...i, status: 'Completed', clientRating, clientFeedback } : i));
+      // Not 'Completed'. Giving feedback does not finish an interview; only
+      // operations recording the evaluation does, and claiming otherwise here
+      // showed the client a status the server had not written.
+      setInterviews?.(interviews.map(i => i.id === selectedInterview.id ? { ...i, clientRating, clientFeedback } : i));
       setFeedback('Your interview feedback was saved.');
       setRatingModalOpen(false); setSelectedInterview(null);
     } catch (err: any) { console.error('[ClientInterviewsPanel] rating failed:', err); setFeedback(err?.message || 'Failed to submit rating.'); }
@@ -190,7 +199,14 @@ function InterviewRecord({ interview, talents, now, preferredTimezone, isPending
   const canModify = !isPast && !isPastInterviewStatus(interview.status as string);
   const zone = preferredTimezone || interview.clientTimezone || interview.scheduledTimezone || viewerTimeZone();
   const timing = whenForClient(interview, preferredTimezone);
-  const canRate = !isPast && !isPending && startMs < now.getTime() && isConfirmedInterview(interview.status as string);
+  // This read `!isPast && ... && isConfirmedInterview(...)`, which cannot
+  // both hold: a confirmed interview whose time has passed is in the Past
+  // tab by definition, so isPast was always true wherever the rest matched
+  // and the button never rendered once. The email asking the client how it
+  // went pointed at a form nobody could open.
+  const canRate = !isPending
+    && startMs < now.getTime()
+    && ['held', 'completed'].includes(stage);
   const proposed = (interview as any).proposedTime || (interview as any).proposed_time;
   const proposedZone = interview.clientTimezone || viewerTimeZone();
   const proposedSlots: string[] = Array.isArray((interview as any).proposedSlots) ? (interview as any).proposedSlots : [];

@@ -460,7 +460,21 @@ export async function updateVettingPipeline(
   });
 
   const warnings: string[] = [];
-  if (
+
+  // Finishing the pipeline here is the same moment as finishing it by score,
+  // and this path sent nothing for it. A candidate was told they had reached
+  // Final Review and then never heard that they had passed: the only
+  // `vetting_complete` in the codebase was in recordVettingScores.
+  const becameVetted = patch.vetting_status === 'Vetted'
+    && canonicalTalentStatus(talent.vetting_status) !== 'Vetted';
+
+  if (becameVetted && talent.user_id) {
+    const notified = await notifyUsers(String(talent.user_id), 'vetting_complete', {
+      grade: grade || talent.grade || undefined,
+      actionUrl: talentPortalUrl('/?section=scores_grades')
+    });
+    warnings.push(...notified.warnings);
+  } else if (
     advancement
     && input.vettingStage === advancement.toStage
     && talent.user_id

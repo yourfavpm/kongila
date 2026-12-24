@@ -372,6 +372,16 @@ export * from './adminNav';
 // joining room does and does not tell you. Covered by interviewBoard.test.ts.
 export * from './interviewBoard.ts';
 
+// When an interview reminder is due and what it says. Lived inline in the
+// cron route, where it was wrong twice with nothing to catch it.
+export * from './interviewReminders.ts';
+
+// Where a candidate has reached on one request, and which of the client's
+// buttons still apply. The matched-candidate list offered the same actions
+// whatever had happened, including an interview against somebody who was
+// deciding whether to accept an offer.
+export * from './candidateProgress.ts';
+
 // ─── Skill assessments ──────────────────────────────────────────────────────
 //
 // What stops an assessment publishing, where each status can move to, and

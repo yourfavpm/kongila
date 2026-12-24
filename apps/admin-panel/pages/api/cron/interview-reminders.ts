@@ -2,11 +2,14 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { getSupabaseClient,
   getSetting,
   secretsMatch,
-  bearerFrom
+  bearerFrom,
+  notifyUsers
 } from '@kongila/database';
 import { interviewInstant, formatInstantInZone } from '@kongila/utils';
-import { isLiveInterview } from '@kongila/workflows';
-import { sendEmail, emailIsConfigured } from '@kongila/notifications';
+import {
+  isLiveInterview, reminderMinutes, isReminderDue, reminderLabel
+} from '@kongila/workflows';
+import { emailIsConfigured } from '@kongila/notifications';
 
 /**
  * Interview reminders.
@@ -15,14 +18,18 @@ import { sendEmail, emailIsConfigured } from '@kongila/notifications';
  * the moment it started, or did not.
  *
  * This is a cron endpoint, not a background worker: Next.js API routes do not
- * stay running, so something external has to call it. Every fifteen minutes
- * is right — the windows below are wide enough that a late or skipped run
- * still catches the reminder, and each one is stamped so it cannot go twice.
+ * stay running, so something external has to call it.
+ *
+ * Run it every five minutes. The reminders are configured in minutes and the
+ * shortest are fifteen minutes before the call and one as it begins, neither
+ * of which a job that wakes every fifteen minutes can place accurately. The
+ * catch-up window below is ten minutes, so a single missed run is still
+ * caught and each reminder is stamped so it cannot go twice.
  *
  * Set it up as either:
  *
  *   Supabase scheduled function (Database → Cron):
- *     select cron.schedule('kongila-interview-reminders', '*\/15 * * * *',
+ *     select cron.schedule('kongila-interview-reminders', '*\/5 * * * *',
  *       $$ select net.http_post(
  *            url := 'https://<admin-host>/api/cron/interview-reminders',
  *            headers := '{"x-cron-secret":"<CRON_SECRET>"}'::jsonb
@@ -69,14 +76,20 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const summary = { checked: 0, sent: 0, skipped: 0, failed: 0, errors: [] as string[] };
 
   try {
-    const configured = await getSetting<unknown>('reminder_hours_before', [24, 1]);
-    const reminderHours = Array.isArray(configured)
-      ? Array.from(new Set(configured.map(Number).filter(hour => Number.isInteger(hour) && hour > 0 && hour <= 720)))
-      : [24, 1];
-    if (reminderHours.length === 0) return res.status(200).json({ ...summary, skipped: 0, remindersDisabled: true });
+    // Minutes, not hours. Hours could not express a reminder a quarter of an
+    // hour before the call, nor one as it begins, because the old setting
+    // required a whole number of hours of at least one.
+    const configured = await getSetting<unknown>('reminder_minutes_before', null);
+    const legacy = configured === null
+      ? await getSetting<unknown>('reminder_hours_before', null)
+      : null;
+
+    // An installation that never had the new setting keeps the times it had.
+    const leads = reminderMinutes(configured, legacy);
+    if (leads.length === 0) return res.status(200).json({ ...summary, skipped: 0, remindersDisabled: true });
 
     // One read covering the widest window, rather than a query per reminder.
-    const horizon = new Date(now + (Math.max(...reminderHours) + 2) * 60 * 60 * 1000).toISOString();
+    const horizon = new Date(now + (Math.max(...leads) + 120) * 60 * 1000).toISOString();
     const floor = new Date(now - 60 * 60 * 1000).toISOString();
 
     const { data: interviews, error } = await supabase
@@ -87,12 +100,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     if (error) throw new Error(error.message);
 
-    const ids = Array.from(new Set(
-      (interviews || []).flatMap((iv: any) => [iv.talent_id, iv.client_id].filter(Boolean))
-    ));
-    const { data: users } = ids.length
-      ? await supabase.from('users').select('id, email, name').in('id', ids)
-      : { data: [] as any[] };
+    // Recipients are resolved by the notification layer, not here. This
+    // route used to read the users table directly and mail whatever it
+    // found, which meant the client got every reminder and the candidate got
+    // none: interviews.talent_id is a talent_profiles id, not a users id, so
+    // the lookup came back empty for them every single time. notifyUsers
+    // follows a profile id through to the account behind it, which is why
+    // the confirmation emails arrived and the reminders did not.
 
     for (const interview of interviews || []) {
       summary.checked++;
@@ -102,25 +116,25 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       if (!startsAt) { summary.skipped++; continue; }
       const minutesAway = (new Date(startsAt).getTime() - now) / 60_000;
 
-      for (const leadHours of reminderHours) {
-        const leadMinutes = leadHours * 60;
-        const toleranceMinutes = Math.max(30, Math.min(90, leadMinutes * 0.05));
-        const distance = Math.abs(minutesAway - leadMinutes);
-        if (minutesAway < 0 || distance > toleranceMinutes) continue;
+      for (const leadMinutes of leads) {
+        // Due once the interview is that far away, and never before. The old
+        // window reached half an hour either side of the lead, which is how
+        // an hour's notice went out with forty-five minutes left.
+        if (!isReminderDue(leadMinutes, minutesAway)) continue;
 
         // Claim this interview/window once before sending. The unique key
         // makes concurrent cron calls idempotent; failures stay inspectable.
         const { data: claim, error: claimError } = await supabase
           .from('interview_reminder_deliveries')
-          .upsert({ interview_id: String(interview.id), lead_hours: leadHours, status: 'processing' }, {
-            onConflict: 'interview_id,lead_hours', ignoreDuplicates: true
+          .upsert({ interview_id: String(interview.id), lead_minutes: leadMinutes, status: 'processing' }, {
+            onConflict: 'interview_id,lead_minutes', ignoreDuplicates: true
           })
           .select('id')
           .maybeSingle();
         if (claimError) throw new Error(`Reminder delivery ledger unavailable: ${claimError.message}`);
         if (!claim) { summary.skipped++; continue; }
 
-        const label = leadHours === 24 ? 'tomorrow' : `in about ${leadHours} hour${leadHours === 1 ? '' : 's'}`;
+        const label = reminderLabel(leadMinutes);
 
         const recipients = [
           { id: interview.talent_id, zone: interview.talent_timezone },
@@ -131,33 +145,26 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         let sentCount = 0;
         const errors: string[] = [];
         for (const recipient of recipients) {
-          const user = (users || []).find((u: any) => String(u.id) === String(recipient.id));
-          if (!user?.email) {
-            errors.push(`No email for ${recipient.id}.`);
-            anyFailed = true;
-            continue;
-          }
+          // One call per party, because each is told the time in their own
+          // zone and notifyUsers takes one context for the whole batch.
+          const result = await notifyUsers(String(recipient.id), 'interview_reminder', {
+            roleTitle: interview.title || undefined,
+            timeRemaining: label,
+            when: `${formatInstantInZone(startsAt, recipient.zone || 'UTC')}`
+              + (recipient.zone ? '' : ' (UTC — set your timezone to see this in your own time)'),
+            joiningDetails: interview.meeting_link
+              ? `Joining link: ${interview.meeting_link}`
+              : undefined
+          }, { sourceRecordId: String(interview.id) });
 
-          const result = await sendEmail({
-            to: user.email,
-            subject: `Reminder: ${interview.title || 'your Kongila interview'} ${label}`,
-            body:
-              `Hi ${user.name || 'there'},\n\n` +
-              `This is a reminder that your interview is ${label}.\n\n` +
-              `${formatInstantInZone(startsAt, recipient.zone || 'UTC')}` +
-              `${recipient.zone ? '' : ' (UTC — set your timezone to see this in your own time)'}\n\n` +
-              (interview.meeting_link
-                ? `Joining link: ${interview.meeting_link}\n\n`
-                : `Joining details will follow before the call.\n\n`) +
-              `The Kongila team`
-          });
-
-          if (result.success) { summary.sent++; sentCount++; }
+          if (result.delivered > 0) { summary.sent++; sentCount++; }
           else {
             summary.failed++;
             anyFailed = true;
-            errors.push(String(result.error || 'Email delivery failed.'));
           }
+          // Warnings are kept even on a delivery that worked: 'no email on
+          // file' and 'in-app row failed' both arrive this way.
+          errors.push(...result.warnings);
         }
 
         const { error: finishError } = await supabase.from('interview_reminder_deliveries').update({
@@ -166,7 +173,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           completed_at: new Date().toISOString()
         }).eq('id', claim.id);
         if (finishError) errors.push(`Could not update delivery status: ${finishError.message}`);
-        summary.errors.push(...errors.map(message => `Interview ${interview.id} (${leadHours}h): ${message}`));
+        summary.errors.push(...errors.map(message => `Interview ${interview.id} (${leadMinutes}m): ${message}`));
         if (anyFailed) {
           console.warn(`[cron/interview-reminders] interview ${interview.id} reminder was incomplete.`);
         }

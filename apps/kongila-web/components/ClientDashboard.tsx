@@ -22,6 +22,7 @@ import MyRequestsPanel from "./MyRequestsPanel";
 import MatchedTalentPanel from "./MatchedTalentPanel";
 import ClientInterviewsPanel from "./ClientInterviewsPanel";
 import RequestInterviewDrawer from "./RequestInterviewDrawer";
+import { candidateProgress, forPairing } from "@kongila/workflows";
 import TalentProfileDrawer from "./TalentProfileDrawer";
 import MyTeamWorkspace from "./MyTeamWorkspace";
 import ClientOffersPanel from "./ClientOffersPanel";
@@ -853,6 +854,19 @@ export default function ClientDashboard({
       return;
     }
 
+    // The buttons are disabled where this does not apply, but a disabled
+    // button is a suggestion: a stale render or a second tab still reaches
+    // this handler. The rule lives here as well as on the buttons.
+    const progress = candidateProgress(
+      { status: '', talentId },
+      forPairing(interviews as any[], activeRequest.id, talentId),
+      forPairing((activeRequest as any).offers || [], activeRequest.id, talentId)
+    );
+    if (!progress.canRequestInterview && progress.blockedReason) {
+      alert(progress.blockedReason);
+      return;
+    }
+
     // One way in, one screen.
     //
     // There were two: this opened a date-and-time form built inline here,
@@ -1092,15 +1106,19 @@ export default function ClientDashboard({
   const actionRequiredContracts = (contracts || []).filter((contract: any) => {
     return contract.workflow?.available && ['sent', 'rejected'].includes(String(contract.workflow.ownDocumentStatus || '').toLowerCase());
   });
-  const pendingApprovalContracts = (contracts || []).filter((contract: any) => {
-    const status = String(contract.status || '').toLowerCase().replace(/\s+/g, '_');
-    return (contract.workflow?.available && (
-      contract.workflow.ownDocumentStatus === 'returned'
-      || (contract.workflow.ownDocumentStatus === 'approved' && contract.workflow.otherDocumentStatus !== 'approved')
-    )) || ['fully_signed', 'signed'].includes(status);
-  });
   const activeClientContracts = (contracts || []).filter((contract: any) => String(contract.status || '').toLowerCase() === 'active');
   const pastClientContracts = (contracts || []).filter((contract: any) => ['completed', 'ended', 'terminated', 'closed'].includes(String(contract.status || '').toLowerCase()));
+  // Everything the other three tabs do not claim.
+  //
+  // The four filters between them did not cover every contract, so one that
+  // matched none of them appeared on no tab at all while the contract existed
+  // and showed on My Team.
+  const pendingApprovalContracts = (contracts || []).filter((contract: any) => {
+    if (actionRequiredContracts.includes(contract)) return false;
+    if (activeClientContracts.includes(contract)) return false;
+    if (pastClientContracts.includes(contract)) return false;
+    return true;
+  });
   useEffect(() => {
     setContractsTab(actionRequiredContracts.length ? 'action' : activeClientContracts.length ? 'active' : pendingApprovalContracts.length ? 'approval' : 'action');
   }, [contracts]);
@@ -4088,6 +4106,15 @@ export default function ClientDashboard({
               );
               const interviewRequested = Boolean(liveInterview);
               const liveTrail = liveInterview ? interviewTrail(liveInterview.status, 'client') : null;
+              // Where this candidate has actually reached, offers included.
+              // Without it every card offered the same buttons whatever had
+              // happened, so an interview could be requested against somebody
+              // deciding whether to accept an offer.
+              const progress = candidateProgress(
+                match,
+                requestedInterviews,
+                forPairing((request as any).offers || [], request.id, match.talentId)
+              );
               return (
                 <Card
                   key={match.id}
@@ -4180,7 +4207,8 @@ export default function ClientDashboard({
                         }
                         handleRequestInterviewClick(match.id, match.talentId, talent.name, request);
                       }}
-                      disabled={['rejected', 'accepted'].includes(String(match.status).toLowerCase())}
+                      disabled={!progress.canRequestInterview}
+                      title={progress.blockedReason || undefined}
                       style={{
                         padding: "10px 16px",
                         borderRadius: "10px",
@@ -4192,13 +4220,30 @@ export default function ClientDashboard({
                           ? "#92400E"
                           : interviewRequested ? "#047857" : "#475569",
                         fontWeight: 700,
-                        cursor: "pointer",
+                        cursor: progress.canRequestInterview ? "pointer" : "not-allowed",
+                        opacity: progress.canRequestInterview ? 1 : 0.5,
                       }}
                     >
                       {liveTrail
                         ? `Interview · ${liveTrail.label} →`
                         : "Request Interview"}
                     </button>
+                    <span
+                      title={progress.blockedReason || undefined}
+                      style={{
+                        alignSelf: "center",
+                        padding: "6px 10px",
+                        borderRadius: 999,
+                        background: "#F1F5F9",
+                        border: "1px solid #E2E8F0",
+                        fontSize: "12px",
+                        fontWeight: 700,
+                        color: "#334155",
+                      }}
+                    >
+                      {progress.label}
+                      {progress.waitingOn ? ` · ${progress.waitingOn}` : ""}
+                    </span>
                     <span
                       style={{
                         alignSelf: "center",
@@ -4588,6 +4633,13 @@ export default function ClientDashboard({
             >
               {candidatesList.length > 0 ? (
                 candidatesList.map((cand) => {
+                  // The same rule as the matched-candidate cards. This list
+                  // read `cand.status`, a label with no idea an offer exists.
+                  const progress = candidateProgress(
+                    { status: cand.status, talentId: cand.talentId },
+                    forPairing(interviews as any[], activeRequest?.id, cand.talentId),
+                    forPairing((activeRequest as any)?.offers || [], activeRequest?.id, cand.talentId)
+                  );
                   return (
                     <Card
                       key={cand.talentId}
@@ -4802,8 +4854,10 @@ export default function ClientDashboard({
                             onClick={() => {
                               handleRequestInterviewClick(cand.matchId, cand.talentId, cand.name);
                             }}
-                            disabled={cand.status !== "Shortlisted"}
+                            disabled={!progress.canRequestInterview}
+                            title={progress.blockedReason || undefined}
                             style={{
+                              opacity: progress.canRequestInterview ? 1 : 0.5,
                               background:
                                 cand.status === "Shortlisted"
                                   ? "#2563EB"
@@ -4827,13 +4881,28 @@ export default function ClientDashboard({
                                   : "default",
                             }}
                           >
-                            {cand.status === "Shortlisted" &&
-                              "📅 Request Interview"}
-                            {cand.status === "Interview Requested" &&
-                              "⏳ Interview Requested"}
-                            {cand.status === "Interview Scheduled" &&
-                              "✓ Interview Scheduled"}
+                            {progress.canRequestInterview
+                              ? "📅 Request Interview"
+                              : progress.label}
                           </button>
+
+                          {/* Where this candidate has reached, so the list
+                              says it without anybody opening each one. */}
+                          <span
+                            title={progress.blockedReason || undefined}
+                            style={{
+                              padding: "6px 10px",
+                              borderRadius: 999,
+                              background: "#F1F5F9",
+                              border: "1px solid #E2E8F0",
+                              fontSize: "12px",
+                              fontWeight: 700,
+                              color: "#334155",
+                            }}
+                          >
+                            {progress.label}
+                            {progress.waitingOn ? ` · ${progress.waitingOn}` : ""}
+                          </span>
 
                           {interviews.some((interview) =>
                             String(interview.requestId) === String(activeRequest.id)

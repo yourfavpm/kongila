@@ -3997,7 +3997,7 @@ export default function AdminPanel() {
                                     </div>
                                     <div>
                                       <label style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '8px', display: 'block' }}>Interview Time</label>
-                                      <input type="time" value={stageInterviewTime} onChange={e => setStageInterviewTime(e.target.value)} className="form-input" style={{ width: '100%', fontSize: '14px', padding: '12px' }} />
+                                      <input type="time" step={900} value={stageInterviewTime} onChange={e => setStageInterviewTime(e.target.value)} className="form-input" style={{ width: '100%', fontSize: '14px', padding: '12px' }} />
                                     </div>
                                     <div style={{ gridColumn: '1 / -1' }}>
                                       <label style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '8px', display: 'block' }}>Video Meeting Link</label>
@@ -4025,7 +4025,7 @@ export default function AdminPanel() {
                                         </div>
                                         <div>
                                           <label style={{ fontSize: '12px', fontWeight: 700, color: '#92400E', marginBottom: '8px', display: 'block' }}>New Interview Time</label>
-                                          <input type="time" value={stageInterviewTime} onChange={e => setStageInterviewTime(e.target.value)} className="form-input" style={{ width: '100%', fontSize: '14px', padding: '10px', borderColor: '#FCD34D', background: '#FFFBEB' }} />
+                                          <input type="time" step={900} value={stageInterviewTime} onChange={e => setStageInterviewTime(e.target.value)} className="form-input" style={{ width: '100%', fontSize: '14px', padding: '10px', borderColor: '#FCD34D', background: '#FFFBEB' }} />
                                         </div>
                                         <div style={{ gridColumn: '1 / -1' }}>
                                           <label style={{ fontSize: '12px', fontWeight: 700, color: '#92400E', marginBottom: '8px', display: 'block' }}>Meeting Link</label>

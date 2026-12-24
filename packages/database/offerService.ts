@@ -44,6 +44,7 @@ import {
   offerTransition,
   describeOfferStage,
   offerHeadlineAmount,
+  offerTakeHome,
   offerContractValue,
   offerCommercialProblem,
   offerTermsFingerprint,
@@ -83,7 +84,7 @@ const CLIENT_WRITABLE = [
   'work_arrangement', 'work_location', 'time_zone', 'working_hours', 'hours_per_week',
   'engagement_description', 'responsibilities', 'scope_of_work', 'deliverables',
   'required_skills', 'coverage_requirements', 'supervision_expectations',
-  'currency', 'proposed_rate_usd', 'annual_salary', 'project_fee_usd', 'seats',
+  'currency', 'proposed_rate_usd', 'annual_salary', 'monthly_net_salary', 'project_fee_usd', 'seats',
   'payment_model', 'payment_period', 'payment_due_day',
   'proposed_start_date', 'proposed_end_date',
   'contract_duration_type', 'contract_months', 'probation_months', 'benefits',
@@ -91,7 +92,7 @@ const CLIENT_WRITABLE = [
 ] as const;
 
 const NUMERIC_FIELDS = new Set([
-  'proposed_rate_usd', 'annual_salary', 'project_fee_usd', 'seats',
+  'proposed_rate_usd', 'annual_salary', 'monthly_net_salary', 'project_fee_usd', 'seats',
   'hours_per_week', 'contract_months', 'probation_months', 'payment_due_day'
 ]);
 
@@ -267,6 +268,9 @@ export function presentOffer(offer: any, audience: 'client' | 'talent' | 'admin'
   const stage = normalizeOfferStage(offer?.status);
   const described = describeOfferStage(stage);
   const amount = offerHeadlineAmount(offer);
+  // What the candidate actually takes home each month. Null on every line
+  // but direct hire, where Kongila pays them and payroll works it out.
+  const takeHome = offerTakeHome(offer);
 
   const base: Record<string, any> = {
     ...offer,
@@ -277,6 +281,7 @@ export function presentOffer(offer: any, audience: 'client' | 'talent' | 'admin'
     tone: described.tone,
     serviceLine: serviceLineOf(offer?.service_type),
     amount,
+    takeHome,
     totalValue: offerContractValue(offer)
   };
 

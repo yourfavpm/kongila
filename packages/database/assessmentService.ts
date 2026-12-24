@@ -19,7 +19,7 @@ import {
   type SubjectiveMark
 } from '@kongila/workflows';
 import { recordAudit } from './audit';
-import { notifyUsers, talentPortalUrl, adminPortalUrl } from './notify';
+import { notifyUsers, notifyTalentManagers, talentPortalUrl, adminPortalUrl } from './notify';
 
 export interface AssessmentResult<T = any> {
   ok: boolean;
@@ -477,20 +477,28 @@ export async function submitAssessment(
   };
 }
 
-/** Tells the talent managers a paper is waiting. Never fails the submission. */
+/**
+ * Tells the candidate's own talent manager a paper is waiting.
+ *
+ * This used to mail every super admin, talent manager and ops manager on
+ * every submission, so an operator heard about candidates who were nothing
+ * to do with them and stopped reading any of it. notifyTalentManagers sends
+ * to the assigned manager and the super admins who oversee everyone, and
+ * falls back to the super admins alone when a candidate has no manager yet.
+ *
+ * Never fails the submission.
+ */
 async function notifyAdminsOfSubmission(talentId: string, assessmentId: string) {
   const supabase = getSupabaseClient();
 
-  const [{ data: reviewers }, { data: talent }, { data: assessment }] = await Promise.all([
-    supabase.from('users').select('id').in('role', ['super_admin', 'talent_manager', 'ops_manager']),
+  const [{ data: talent }, { data: assessment }] = await Promise.all([
     supabase.from('talent_profiles').select('full_name').eq('id', talentId).maybeSingle(),
     supabase.from('assessments').select('title').eq('id', assessmentId).maybeSingle()
   ]);
 
-  const ids = (reviewers || []).map((u: any) => String(u.id)).filter(Boolean);
-  if (ids.length === 0) return;
-
-  await notifyUsers(ids, 'stage_advanced', {
+  await notifyTalentManagers('ops_review_waiting', {
+    talentId,
+    talentName: talent?.full_name || undefined,
     stageName: 'Skill Assessment',
     reason: `${talent?.full_name || 'A candidate'} submitted ${assessment?.title || 'a skill assessment'} `
       + 'and it has written answers waiting to be marked.',
@@ -590,6 +598,20 @@ export async function markAssessment(
     (assessment.categories || []) as unknown[],
     assessment.passing_score
   );
+
+  // A paper with no marks available is not a candidate who scored nothing.
+  // It means the question set this was scored against came back empty, and
+  // the arithmetic below would store a 0%, mark it final because there is
+  // nothing left to mark, and email that to the candidate. That happened:
+  // the first question snapshots carried no category, and the scorer filtered
+  // the whole paper away. Stop here instead of writing a figure nobody earned.
+  if (scored.autoMax + scored.manualMax === 0) {
+    console.error('[assessments] no marks available when marking', resultId,
+      { fromSnapshot, questionCount: questions.length, categories: assessment.categories });
+    return fail(500, 'This paper has no marks available to award, so it cannot be scored.'
+      + ' Nothing has been saved and the candidate has not been told anything.'
+      + ' The questions it was sat on could not be matched to the assessment.');
+  }
 
   const reviewedAt = new Date().toISOString();
 

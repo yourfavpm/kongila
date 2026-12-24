@@ -21,7 +21,7 @@
 import { getSupabaseClient } from './index';
 import type { RequestActor as Actor } from './scope';
 import { recordAudit } from './audit';
-import { notifyUsers, talentPortalUrl, adminPortalUrl } from './notify';
+import { notifyUsers, notifyTalentManagers, talentPortalUrl, adminPortalUrl } from './notify';
 import { mapWorkSimulationTask } from './workSimulationRow';
 
 export interface WorkSimulationResult<T = any> {
@@ -213,17 +213,15 @@ export async function submitWorkSimulationTask(
 
   if (error) return fail(500, `Your submission was not saved: ${error.message}`);
 
-  // Operations has to know there is something to mark.
-  const { data: reviewers } = await supabase
-    .from('users').select('id').in('role', ['super_admin', 'talent_manager', 'ops_manager']);
-  const ids = (reviewers || []).map((u: any) => String(u.id)).filter(Boolean);
-  if (ids.length > 0) {
-    await notifyUsers(ids, 'stage_advanced', {
-      stageName: 'Work Simulation',
-      reason: `A candidate submitted "${task.title}" and it is waiting to be marked.`,
-      actionUrl: adminPortalUrl('/?tab=talent')
-    }).catch(() => {});
-  }
+  // The candidate's own talent manager has to know there is something to
+  // mark. This mailed every operator on every submission, which is how a
+  // manager ended up with a queue of candidates who were not theirs.
+  await notifyTalentManagers('ops_review_waiting', {
+    talentId,
+    stageName: 'Work Simulation',
+    reason: `A candidate submitted "${task.title}" and it is waiting to be marked.`,
+    actionUrl: adminPortalUrl('/?tab=talent')
+  }).catch(() => {});
 
   await recordAudit(actor, {
     action: 'Submit Work Simulation',

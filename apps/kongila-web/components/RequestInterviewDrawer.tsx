@@ -4,6 +4,8 @@ import {
   viewerTimeZone,
   timeZoneOptions,
   generateSlots,
+  slotPeriod,
+  SLOT_PERIODS,
   formatInstantInZone,
   formatForBothParties,
   utcToWallClock
@@ -37,6 +39,7 @@ export default function RequestInterviewDrawer({ currentUser, request, talent, m
   const [primary, setPrimary] = useState<string | null>(null);
   const [alternates, setAlternates] = useState<string[]>([]);
   const [activeDay, setActiveDay] = useState<string | null>(null);
+  const [period, setPeriod] = useState<string>('morning');
   const [note, setNote] = useState('');
   const [step, setStep] = useState(1);
   const [submitting, setSubmitting] = useState(false);
@@ -48,8 +51,12 @@ export default function RequestInterviewDrawer({ currentUser, request, talent, m
 
   const talentTimezone = talent?.timezone || talent?.timeZone || null;
   const timezoneLabel = timeZoneOptions(timezone).find((item: any) => item.value === timezone)?.label.replace(' — your timezone', '') || timezone;
+  // Fifteen minutes apart, right around the clock, every day of the week.
+  // The old window was nine to five on weekdays, which is no window at all
+  // when the candidate is in Lagos and the client is in Los Angeles: the
+  // hours it refused are often the only ones that suit both ends of a call.
   const slots = useMemo(
-    () => generateSlots(timezone, { days: 8, startInDays: 0, hours: [9, 10, 11, 12, 13, 14, 15, 16, 17] }),
+    () => generateSlots(timezone, { days: 14, startInDays: 0 }),
     [timezone]
   );
   const allDays = useMemo(() => {
@@ -57,13 +64,21 @@ export default function RequestInterviewDrawer({ currentUser, request, talent, m
     for (const slot of slots) byDate.set(slot.date, [...(byDate.get(slot.date) || []), slot]);
     return [...byDate.entries()].map(([date, times]) => ({ date, times }));
   }, [slots]);
-  const days = useMemo(() => allDays.map(day => ({
-    date: day.date,
-    times: day.times.filter(slot => availability.availableSlots.includes(slot.iso))
-  })), [allDays, availability.availableSlots]);
+
+  // One date at a time. checkInterviewAvailability refuses more than 100
+  // proposed slots and a single day is already 96, so the fortnight cannot be
+  // checked up front — and waiting on 1,344 conflict checks to see a date
+  // grid was never worth it anyway.
+  const selectedDay = activeDay && allDays.some(day => day.date === activeDay)
+    ? activeDay
+    : allDays[0]?.date || null;
+  const slotsForDay = useMemo(
+    () => allDays.find(day => day.date === selectedDay)?.times || [],
+    [allDays, selectedDay]
+  );
   useEffect(() => {
     let active = true;
-    if (slots.length === 0) {
+    if (slotsForDay.length === 0) {
       setAvailability({ loading: false, availableSlots: [], error: '' });
       return () => { active = false; };
     }
@@ -71,7 +86,7 @@ export default function RequestInterviewDrawer({ currentUser, request, talent, m
     void apiFetch('/api/interviews/availability', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requestId: request?.id, matchId: matchId || `match_${request?.id}_${talent?.id}`, talentId: talent?.id, slots: slots.map(slot => slot.iso), durationMinutes: duration })
+      body: JSON.stringify({ requestId: request?.id, matchId: matchId || `match_${request?.id}_${talent?.id}`, talentId: talent?.id, slots: slotsForDay.map(slot => slot.iso), durationMinutes: duration })
     }).then(async response => {
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload?.error || 'Interview availability could not be checked.');
@@ -80,17 +95,28 @@ export default function RequestInterviewDrawer({ currentUser, request, talent, m
       if (active) setAvailability({ loading: false, availableSlots: [], error: err?.message || 'Interview availability could not be checked.' });
     });
     return () => { active = false; };
-  }, [slots, timezone, duration, request?.id, matchId, talent?.id, availabilityAttempt]);
+  }, [slotsForDay, timezone, duration, request?.id, matchId, talent?.id, availabilityAttempt]);
   useEffect(() => {
     if (availability.loading || availability.error) return;
     if (primary && !availability.availableSlots.includes(primary)) setPrimary(null);
     setAlternates(current => current.filter(iso => availability.availableSlots.includes(iso)));
   }, [availability, primary]);
   const today = utcToWallClock(new Date().toISOString(), timezone)?.date || null;
-  const todayHasSlots = Boolean(today && days.some(day => day.date === today && day.times.length > 0));
-  const availableDays = days.filter(day => day.times.length > 0);
-  const selectedDay = activeDay && availableDays.some(day => day.date === activeDay) ? activeDay : availableDays[0]?.date || null;
-  const timesForDay = availableDays.find(day => day.date === selectedDay)?.times || [];
+
+  // Ninety-six buttons is a wall, so the day is split into the three parts a
+  // person would name and one part shows at a time. A part with nothing free
+  // is still shown, greyed, so the count is visible rather than hidden.
+  const availableForDay = slotsForDay.filter(slot => availability.availableSlots.includes(slot.iso));
+  const periods = SLOT_PERIODS.map(part => ({
+    ...part,
+    times: availableForDay.filter(slot => slotPeriod(slot.time) === part.key)
+  }));
+  // If the chosen part has nothing free, fall to the first that does rather
+  // than showing an empty grid next to parts that have times in them.
+  const activePeriod = periods.some(part => part.key === period && part.times.length > 0)
+    ? period
+    : (periods.find(part => part.times.length > 0)?.key || period);
+  const timesForDay = periods.find(part => part.key === activePeriod)?.times || [];
   const chosen = [primary, ...alternates].filter(Boolean) as string[];
   const liveForPair = interviews.filter(iv =>
     String(iv.requestId) === String(request?.id)
@@ -231,17 +257,16 @@ export default function RequestInterviewDrawer({ currentUser, request, talent, m
                 {step === 1 && <section className="interview-step-content">
                   <div className="interview-step-title"><span>STEP 1 OF 3</span><h3>Choose a date</h3><p>Dates and times are shown in the timezone selected below.</p></div>
                   <label className="interview-zone-label">Your timezone<select value={timezone} onChange={event => { setTimezone(event.target.value); setPrimary(null); setAlternates([]); setActiveDay(null); }} aria-label="Interview timezone">{timeZoneOptions(localTimezone).map((tz: any) => <option key={tz.value} value={tz.value}>{tz.label}</option>)}</select></label>
-                  {!availability.loading && !availability.error && today && !todayHasSlots && <div className="interview-day-note">There are no suggested interview times left today in this timezone. Choose an upcoming date below.</div>}
-                  {availability.loading && <div className="interview-empty-slots" role="status">Checking the candidate and client calendars…</div>}
-                  {availability.error && <div className="interview-availability-error" role="alert"><span>{availability.error}</span><button type="button" onClick={() => setAvailabilityAttempt(value => value + 1)}>Retry availability check</button></div>}
-                  {!availability.loading && !availability.error && (days.length ? <><div className="interview-date-grid" role="group" aria-label="Choose interview date">{days.map(day => { const active = selectedDay === day.date; const label = dayLabel(day.date); const unavailable = day.times.length === 0; return <button key={day.date} type="button" aria-pressed={active} disabled={unavailable} className={`interview-date-option${active ? ' is-selected' : ''}${unavailable ? ' is-unavailable' : ''}`} onClick={() => { setActiveDay(day.date); setPrimary(null); setAlternates([]); }}><span>{label.weekday}</span><strong>{label.day}</strong><small>{label.month}</small><i>{unavailable ? 'Unavailable' : `${day.times.length} times`}</i></button>; })}</div>{!availableDays.length && <div className="interview-empty-slots">No times are currently available in the displayed dates. Try another timezone or contact your Kongila team.</div>}</> : <div className="interview-empty-slots">No future weekday times are available in this scheduling window. Try another timezone or contact your Kongila team.</div>)}
+                  <div className="interview-day-note">Interviews can be set for any time of day, any day of the week. Times run in fifteen-minute steps and we check both calendars once you pick a date.</div>
+                  {allDays.length ? <div className="interview-date-grid" role="group" aria-label="Choose interview date">{allDays.map(day => { const active = selectedDay === day.date; const label = dayLabel(day.date); const isToday = day.date === today; const weekday = new Date(`${day.date}T12:00:00Z`).getUTCDay(); const weekend = weekday === 0 || weekday === 6; return <button key={day.date} type="button" aria-pressed={active} className={`interview-date-option${active ? ' is-selected' : ''}`} onClick={() => { setActiveDay(day.date); setPrimary(null); setAlternates([]); }}><span>{label.weekday}</span><strong>{label.day}</strong><small>{label.month}</small><i>{isToday ? 'Today' : weekend ? 'Weekend' : ''}</i></button>; })}</div> : <div className="interview-empty-slots">No future times are available in this scheduling window. Try another timezone or contact your Kongila team.</div>}
                   {selectedDay && <p className="interview-date-hint">Selected: {new Date(`${selectedDay}T12:00:00Z`).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' })}</p>}
                 </section>}
 
                 {step === 2 && <section className="interview-step-content">
                   <div className="interview-step-title"><span>STEP 2 OF 3</span><h3>Choose a time</h3><p>{selectedDay ? new Date(`${selectedDay}T12:00:00Z`).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' }) : 'Select a date'} · {timezoneLabel}</p><button type="button" className="interview-text-action" onClick={() => setStep(1)}>Change date</button></div>
+                  {!availability.loading && !availability.error && <div className="interview-period-tabs" role="group" aria-label="Part of the day">{periods.map(part => <button key={part.key} type="button" aria-pressed={activePeriod === part.key} disabled={part.times.length === 0} className={`interview-period-tab${activePeriod === part.key ? ' is-selected' : ''}`} onClick={() => setPeriod(part.key)}><strong>{part.label}</strong><small>{part.note}</small><i>{part.times.length === 0 ? 'None free' : `${part.times.length} free`}</i></button>)}</div>}
                   {availability.loading ? <div className="interview-empty-slots" role="status">Checking the candidate and client calendars…</div> : availability.error ? <div className="interview-availability-error" role="alert"><span>{availability.error}</span><button type="button" onClick={() => setAvailabilityAttempt(value => value + 1)}>Retry availability check</button></div> : <div className="interview-time-grid" role="group" aria-label="Available interview times">{timesForDay.map(slot => { const isPrimary = primary === slot.iso; const isAlternate = alternates.includes(slot.iso); const expired = new Date(slot.iso).getTime() <= Date.now(); const full = chosen.length >= 3 && !isPrimary && !isAlternate; return <button key={slot.iso} type="button" disabled={full || expired} aria-pressed={isPrimary || isAlternate} className={`interview-time-option${isPrimary ? ' is-primary' : ''}${isAlternate ? ' is-alternate' : ''}`} onClick={() => toggleSlot(slot.iso)}><span>{clockLabel(slot.iso)}</span><small>{expired ? 'Time passed' : isPrimary ? 'First choice' : isAlternate ? 'Backup time' : 'Select'}</small></button>; })}</div>}
-                  {!availability.loading && !availability.error && !timesForDay.length && <div className="interview-empty-slots">No available times remain for this date. Go back and choose another date.</div>}
+                  {!availability.loading && !availability.error && !availableForDay.length && <div className="interview-empty-slots">No times are free on this date. Go back and choose another one.</div>}
                   {talentTimezone && primary && <p className="interview-other-zone">{formatForBothParties(primary, timezone, talentTimezone, `${talent?.name}'s local time`).other}</p>}
                   <div className="interview-setting-block"><span className="interview-field-label">Interview format</span><div className="interview-format-options">{FORMATS.map(option => <button type="button" key={option.value} aria-pressed={format === option.value} className={`interview-format-option${format === option.value ? ' is-selected' : ''}`} onClick={() => setFormat(option.value)}><strong>{option.label}</strong><small>{option.hint}</small></button>)}</div></div>
                   <div className="interview-setting-block"><span className="interview-field-label">Duration</span><div className="interview-duration-options">{DURATIONS.map(minutes => <button type="button" key={minutes} aria-pressed={duration === minutes} className={duration === minutes ? 'is-selected' : ''} onClick={() => setDuration(minutes)}>{minutes} min</button>)}</div></div>

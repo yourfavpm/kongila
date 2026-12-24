@@ -99,6 +99,29 @@ export default function InterviewManagementWorkspace(props: Props) {
     if (kind === 'evaluation') onEvaluate(row, recommendation, formNote.trim());
     setFormAction(null);
   };
+  /**
+   * What the client said about the interview.
+   *
+   * The client is emailed for their opinion the moment an interview is
+   * marked held, and nothing in this portal ever showed the answer, so the
+   * operator recorded an evaluation without it. It appears on the record and
+   * again in the evaluation dialog, which is where it changes a decision.
+   */
+  const clientSaid = (row: any) => {
+    const rating = Number(row?.clientRating);
+    const written = String(row?.clientFeedback || '').trim();
+    const rated = Number.isFinite(rating) && rating > 0;
+    if (!rated && !written) {
+      return <div className="im-detail-link"><span>What the client said</span><p>The client has not given their feedback yet.</p></div>;
+    }
+    return (
+      <div className="im-detail-link">
+        <span>What the client said</span>
+        <p>{rated ? `Rated ${rating} of 5.` : 'No rating given.'}{written ? ` ${written}` : ' No written comment.'}</p>
+      </div>
+    );
+  };
+
   const actions = (row: any) => {
     const stage = normalizeInterviewStage(row.status); const at = interviewInstant(row); const elapsed = at ? new Date(at).getTime() <= now : false;
     return <div className="im-actions">
@@ -134,10 +157,12 @@ export default function InterviewManagementWorkspace(props: Props) {
     {selected && <div className="im-overlay" onMouseDown={e => { if (e.target === e.currentTarget) setSelected(null); }}><section className="im-detail" role="dialog" aria-modal="true" aria-labelledby="im-detail-title"><button className="im-close" aria-label="Close interview details" onClick={() => setSelected(null)}>×</button><div className="im-detail-kicker">INTERVIEW RECORD</div><div className="im-detail-person">{avatar(selected)}<div><h2 id="im-detail-title">{selected.talentName || 'Candidate'}</h2><p>{selected.title || 'Interview'}{selected.clientName ? ` · ${selected.clientName}` : ''}</p></div>{status(selected)}</div>
       <div className="im-detail-grid"><section><span>Current status</span>{status(selected)}</section><section><span>Scheduled time</span><strong>{dateLabel(selected)}</strong></section><section><span>Duration</span><strong>{selected.durationMinutes ? `${selected.durationMinutes} minutes` : 'Not specified'}</strong></section><section><span>Interview format</span><strong>{String(selected.interviewType || 'Video').replace('_', ' ')}</strong></section><section><span>Request reference</span><strong>{selected.requestId || 'Not linked to a client request'}</strong></section><section><span>Attendance</span><strong>{selected.attendanceStatus ? String(selected.attendanceStatus).replace(/_/g, ' ') : 'Not verified'}</strong></section></div>
       <h3 className="im-section-title">Recorded history</h3><ol className="im-timeline"><li><i /><div><strong>Interview request created</strong><time>{selected.createdAt ? new Date(selected.createdAt).toLocaleString() : 'Timestamp unavailable'}</time></div></li>{selected.revealedToTalentAt && <li><i /><div><strong>Invitation sent to candidate</strong><time>{new Date(selected.revealedToTalentAt).toLocaleString()}</time></div></li>}{selected.attendanceConfirmedAt && <li><i /><div><strong>{selected.attendanceStatus === 'manually_confirmed' ? 'Attendance manually confirmed' : `Attendance: ${String(selected.attendanceStatus).replace(/_/g, ' ')}`}</strong><time>{new Date(selected.attendanceConfirmedAt).toLocaleString()}{selected.attendanceConfirmedBy ? ` · ${selected.attendanceConfirmedBy}` : ''}</time></div></li>}{(selected.evaluationHistory || []).map((entry: any, index: number) => <li key={`${entry.submittedAt}-${index}`}><i /><div><strong>Evaluation: {entry.recommendation}</strong><time>{new Date(entry.submittedAt).toLocaleString()} · {entry.submittedBy}{entry.notes ? ` — ${entry.notes}` : ''}</time></div></li>)}</ol>
+      {clientSaid(selected)}
       {selected.meetingLink ? <div className="im-detail-link"><span>Joining room</span><a href={selected.meetingLink} target="_blank" rel="noreferrer">Open meeting link ↗</a></div> : <div className="im-detail-link"><span>Joining room</span><p>No meeting link is saved on this record.</p></div>}
       <div className="im-detail-actions">{actions(selected)}<button className="im-button im-secondary" onClick={() => setSelected(null)}>Close details</button></div>
     </section></div>}
     {formAction && <div className="im-overlay im-form-overlay"><section className="im-confirm" role="dialog" aria-modal="true" aria-labelledby="im-confirm-title"><button className="im-close" aria-label="Close" onClick={() => setFormAction(null)}>×</button><div className="im-detail-kicker">{formAction.kind === 'evaluation' ? 'INTERVIEW EVALUATION' : 'CONFIRM ACTION'}</div><h2 id="im-confirm-title">{formAction.kind === 'decline' ? 'Decline this request' : formAction.kind === 'cancel' ? 'Cancel this interview' : formAction.kind === 'held' ? 'Confirm interview was held' : formAction.kind === 'no-show' ? 'Record interview attendance' : 'Record interview evaluation'}</h2><p className="im-confirm-context">{formAction.row.talentName || 'Candidate'} · {formAction.row.title || 'Interview'}</p>
+      {formAction.kind === 'evaluation' && clientSaid(formAction.row)}
       {formAction.kind === 'evaluation' && <label className="im-field">Recommendation<select value={recommendation} onChange={e => setRecommendation(e.target.value)}><option>Proceed to Hire</option><option>No Fit</option><option>Hold</option></select></label>}
       {formAction.kind === 'no-show' && <label className="im-field">Attendance result<select value={attendanceStatus} onChange={e => setAttendanceStatus(e.target.value)}><option value="candidate_no_show">Candidate did not attend</option><option value="interviewer_no_show">Interviewer did not attend</option><option value="both_no_show">Neither party attended</option><option value="unknown">Could not verify attendance</option></select></label>}
       <label className="im-field">{formAction.kind === 'decline' ? 'Reason' : formAction.kind === 'cancel' ? 'Cancellation reason' : formAction.kind === 'evaluation' ? 'Internal evaluation notes' : 'Notes'}{(formAction.kind === 'decline' || formAction.kind === 'cancel') && <em>Required</em>}<textarea value={formNote} onChange={e => setFormNote(e.target.value)} rows={4} placeholder={formAction.kind === 'evaluation' ? 'Add strengths, concerns or context for this recommendation…' : 'Add context for the interview record…'} /></label>

@@ -122,7 +122,7 @@ export async function submitTalentReview(
 
   // Operations reads private feedback. It is the only reason it exists.
   if (privateFeedback) {
-    const notified = await notifyAdmins('stage_advanced', {
+    const notified = await notifyAdmins('ops_review_waiting', {
       stageName: 'Private client feedback',
       reason: `A client left private feedback on candidate ${talentId}.`
     });

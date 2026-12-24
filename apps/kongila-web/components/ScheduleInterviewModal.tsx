@@ -5,6 +5,8 @@ import {
   viewerTimeZone,
   timeZoneOptions,
   generateSlots,
+  slotPeriod,
+  SLOT_PERIODS,
   formatInstantInZone,
   formatForBothParties
 } from "@kongila/utils";
@@ -30,20 +32,48 @@ export default function ScheduleInterviewModal({
 }: ScheduleInterviewModalProps) {
   const localTimezone = viewerTimeZone();
   const [selectedTimezone, setSelectedTimezone] = useState(localTimezone);
+  // The chosen slot's ISO instant. This was an index into the slot array,
+  // which broke the moment the array changed under it.
   const [selectedSlot, setSelectedSlot] = useState<string | null>(null);
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const [period, setPeriod] = useState<string>('morning');
   const [submitting, setSubmitting] = useState(false);
 
   // The candidate's own zone, so the client can see what time the call lands
   // on at the other end before they pick a slot.
   const talentTimezone = (talent as any)?.timezone || (talent as any)?.timeZone || null;
 
-  // Generated from today in the zone the client is working in. These were
-  // four slots hardcoded to 20-22 July 2026, so the client's main route to an
-  // interview offered only dates that are already in the past.
+  // Generated from today in the zone the client is working in, fifteen
+  // minutes apart, around the clock, every day of the week. There is no
+  // working-hours window: Kongila places people across timezones and the
+  // hours one would refuse are often the only ones that suit both ends.
   const availableSlots = React.useMemo(
-    () => generateSlots(selectedTimezone),
+    () => generateSlots(selectedTimezone, { days: 14, startInDays: 0 }),
     [selectedTimezone]
   );
+
+  // A fortnight at fifteen-minute steps is over 1,300 times, so the picker
+  // narrows by date and then by part of the day rather than listing them.
+  const dates = React.useMemo(
+    () => [...new Set(availableSlots.map(slot => slot.date))],
+    [availableSlots]
+  );
+  const activeDate = selectedDate && dates.includes(selectedDate) ? selectedDate : dates[0] || null;
+  const slotsForDate = availableSlots.filter(slot => slot.date === activeDate);
+  const periods = SLOT_PERIODS.map(part => ({
+    ...part,
+    times: slotsForDate.filter(slot => slotPeriod(slot.time) === part.key)
+  }));
+  const activePeriod = periods.some(part => part.key === period && part.times.length > 0)
+    ? period
+    : (periods.find(part => part.times.length > 0)?.key || period);
+  const shownSlots = periods.find(part => part.key === activePeriod)?.times || [];
+
+  const chosenSlot = availableSlots.find(slot => slot.iso === selectedSlot) || null;
+  const dateLabel = (date: string) => new Date(`${date}T12:00:00Z`)
+    .toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const clockLabel = (iso: string) => new Date(iso)
+    .toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZone: selectedTimezone });
 
   // Enforce Max 3 Interviews per Talent-Request pairing
   const existingPairInterviews = interviews.filter(iv => iv.requestId === request.id && iv.talentId === talent.id && iv.status !== "Cancelled");
@@ -56,7 +86,7 @@ export default function ScheduleInterviewModal({
       return;
     }
 
-    const slot = availableSlots[parseInt(selectedSlot, 10)];
+    const slot = chosenSlot;
     if (!slot) return;
 
     setSubmitting(true);
@@ -139,35 +169,67 @@ export default function ScheduleInterviewModal({
               </div>
             )}
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px", marginBottom: "32px", maxHeight: "200px", overflowY: "auto" }}>
-              {availableSlots.map((slot, idx) => (
+            <div style={{ fontSize: "12px", color: "#64748B", marginBottom: "10px" }}>
+              Any time of day, any day of the week, in fifteen-minute steps.
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(84px, 1fr))", gap: "8px", marginBottom: "14px", maxHeight: "118px", overflowY: "auto" }}>
+              {dates.map(date => (
                 <button
-                  key={idx}
-                  onClick={() => setSelectedSlot(idx.toString())}
-                  style={{
-                    padding: "16px",
-                    borderRadius: "12px",
-                    border: selectedSlot === idx.toString() ? "2px solid #2563EB" : "1px solid #E2E8F0",
-                    background: selectedSlot === idx.toString() ? "#EFF6FF" : "#FFF",
-                    cursor: "pointer",
-                    textAlign: "left",
-                    transition: "all 0.2s"
-                  }}
+                  key={date}
+                  onClick={() => { setSelectedDate(date); setSelectedSlot(null); }}
+                  style={{ padding: "9px 6px", borderRadius: "10px", border: activeDate === date ? "2px solid #2563EB" : "1px solid #E2E8F0", background: activeDate === date ? "#EFF6FF" : "#FFF", color: activeDate === date ? "#1D4ED8" : "#334155", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
                 >
-                  <div style={{ fontSize: "16px", color: selectedSlot === idx.toString() ? "#1D4ED8" : "#0F172A", fontWeight: 800 }}>
-                    {formatInstantInZone(slot.iso, selectedTimezone)}
-                  </div>
-                  {(() => {
-                    const both = formatForBothParties(slot.iso, selectedTimezone, talentTimezone, `${talent.name}'s time`);
-                    return both.other ? (
-                      <div style={{ fontSize: "12px", color: "#64748B", fontWeight: 600, marginTop: "4px" }}>
-                        {both.other}
-                      </div>
-                    ) : null;
-                  })()}
+                  {dateLabel(date)}
                 </button>
               ))}
             </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "8px", marginBottom: "12px" }}>
+              {periods.map(part => (
+                <button
+                  key={part.key}
+                  onClick={() => setPeriod(part.key)}
+                  disabled={part.times.length === 0}
+                  style={{ padding: "8px 6px", borderRadius: "10px", border: activePeriod === part.key ? "2px solid #2563EB" : "1px solid #E2E8F0", background: activePeriod === part.key ? "#EFF6FF" : "#FFF", color: activePeriod === part.key ? "#1D4ED8" : "#334155", cursor: part.times.length === 0 ? "not-allowed" : "pointer", opacity: part.times.length === 0 ? 0.45 : 1, textAlign: "left" }}
+                >
+                  <div style={{ fontSize: "12px", fontWeight: 750 }}>{part.label}</div>
+                  <div style={{ fontSize: "9px", color: "#64748B" }}>{part.note}</div>
+                </button>
+              ))}
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: "8px", marginBottom: "12px", maxHeight: "190px", overflowY: "auto" }}>
+              {shownSlots.map(slot => (
+                <button
+                  key={slot.iso}
+                  onClick={() => setSelectedSlot(slot.iso)}
+                  style={{ padding: "10px 6px", borderRadius: "10px", border: selectedSlot === slot.iso ? "2px solid #2563EB" : "1px solid #E2E8F0", background: selectedSlot === slot.iso ? "#EFF6FF" : "#FFF", color: selectedSlot === slot.iso ? "#1D4ED8" : "#0F172A", fontSize: "13px", fontWeight: 750, cursor: "pointer" }}
+                >
+                  {clockLabel(slot.iso)}
+                </button>
+              ))}
+            </div>
+
+            {shownSlots.length === 0 && (
+              <div style={{ padding: "12px", background: "#F8FAFC", borderRadius: "8px", fontSize: "12px", color: "#64748B", marginBottom: "12px" }}>
+                No times left in this part of the day. Try another part, or another date.
+              </div>
+            )}
+
+            {chosenSlot && (
+              <div style={{ padding: "12px", background: "#F8FAFC", borderRadius: "10px", marginBottom: "24px" }}>
+                <div style={{ fontSize: "14px", fontWeight: 800, color: "#0F172A" }}>
+                  {formatInstantInZone(chosenSlot.iso, selectedTimezone)}
+                </div>
+                {(() => {
+                  const both = formatForBothParties(chosenSlot.iso, selectedTimezone, talentTimezone, `${talent.name}'s time`);
+                  return both.other ? (
+                    <div style={{ fontSize: "12px", color: "#64748B", fontWeight: 600, marginTop: "4px" }}>{both.other}</div>
+                  ) : null;
+                })()}
+              </div>
+            )}
           </>
         )}
 

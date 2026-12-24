@@ -112,6 +112,16 @@ export type NotificationEvent =
   | 'contract_copy_rejected'
   | 'contract_executed'
   | 'compliance_document_expiring'
+  // ── Operations telling operations ─────────────────────────────────────
+  //
+  // These were being sent as `stage_advanced`, which is written in a
+  // candidate's voice. An operator assigned as somebody's talent manager was
+  // emailed "Good news - your application has moved forward to Talent
+  // manager", and the sentence explaining what had actually happened was
+  // passed in `reason`, which that template does not render. So staff got
+  // candidate mail and the real message was dropped.
+  | 'ops_role_assigned'
+  | 'ops_review_waiting'
   // Vetting
   | 'stage_advanced'
   | 'application_rejected'
@@ -854,15 +864,20 @@ export function buildNotification(
       };
 
     case 'interview_reminder':
+      // `timeRemaining` is how long is left in the reader's own words:
+      // 'tomorrow', 'in about an hour', 'in 15 minutes', 'starting now'. A
+      // reminder sent as the call begins cannot say it is coming up.
       return {
         module: 'interviews',
         alsoInApp: true,
-        subject: `Reminder: interview ${ctx.when ? `— ${ctx.when}` : 'coming up'}`,
+        subject: ctx.timeRemaining
+          ? `Reminder: your interview is ${ctx.timeRemaining}`
+          : `Reminder: interview ${ctx.when ? `— ${ctx.when}` : 'coming up'}`,
         body:
-          `${hi}\n\nA reminder that your interview is coming up.\n\n` +
+          `${hi}\n\nA reminder that your interview is ${ctx.timeRemaining || 'coming up'}.\n\n` +
           `${ctx.when || ''}\n\n` +
           `${ctx.joiningDetails || 'Joining details will follow before the call.'}\n\n${SIGN_OFF}`,
-        inApp: `Interview reminder${ctx.when ? ` — ${ctx.when}` : ''}.`
+        inApp: `Interview reminder${ctx.timeRemaining ? ` — ${ctx.timeRemaining}` : ctx.when ? ` — ${ctx.when}` : ''}.`
       };
 
     case 'interview_outcome_due':
@@ -1187,6 +1202,49 @@ export function buildNotification(
           ctx, 'Review contract'
         ) + `\n\n${SIGN_OFF}`,
         inApp: `${ctx.signerName || 'A party'} signed${ctx.roleTitle ? ` the contract for ${ctx.roleTitle}` : ''}${ctx.bothParties ? '; both signatures are complete.' : '; awaiting the other signature.'}`
+      };
+
+    // ── Operations telling operations ───────────────────────────────────────
+    case 'ops_role_assigned': {
+      // Nobody in operations is advancing anywhere. This says who has been
+      // put in their care and leaves it at that.
+      const assigned = ctx.talentName || ctx.companyName || '';
+      const asRole = ctx.stageName ? ` as their ${String(ctx.stageName).toLowerCase()}` : '';
+      return {
+        module: 'account',
+        alsoInApp: true,
+        subject: assigned
+          ? `${assigned} has been assigned to you`
+          : 'Something has been assigned to you to manage',
+        body: withAction(
+          `${hi}\n\n` +
+          (ctx.reason
+            || (assigned
+              ? `${assigned} has been assigned to you${asRole}.`
+              : 'Something has been assigned to you to manage.')) +
+          '\n\nFrom now on their updates come to you. Open the portal when you can ' +
+          'and see where they are.',
+          ctx, 'Open the admin portal'
+        ) + `\n\n${SIGN_OFF}`,
+        inApp: assigned
+          ? `${assigned} has been assigned to you${asRole}.`
+          : (ctx.reason || 'Something has been assigned to you to manage.')
+      };
+    }
+
+    case 'ops_review_waiting':
+      return {
+        module: 'vetting',
+        alsoInApp: true,
+        subject: ctx.stageName
+          ? `${ctx.stageName}: a submission is waiting to be marked`
+          : 'A submission is waiting to be marked',
+        body: withAction(
+          `${hi}\n\n` +
+          (ctx.reason || 'A candidate submitted work that is waiting for a mark.'),
+          ctx, 'Open it'
+        ) + `\n\n${SIGN_OFF}`,
+        inApp: ctx.reason || 'A submission is waiting to be marked.'
       };
 
     // ── Vetting ─────────────────────────────────────────────────────────────
@@ -1703,6 +1761,7 @@ export const ALL_NOTIFICATION_EVENTS: NotificationEvent[] = [
   'contract_voided', 'contract_unsigned_chase', 'compliance_document_expiring',
   'contract_document_sent', 'contract_document_reminder', 'contract_copy_received',
   'contract_copy_rejected', 'contract_executed',
+  'ops_role_assigned', 'ops_review_waiting',
   'stage_advanced', 'application_rejected',
   'assessment_assigned', 'assessment_marked',
   'remote_readiness_requested', 'remote_readiness_changes_requested',

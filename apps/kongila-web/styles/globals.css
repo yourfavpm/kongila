@@ -1516,7 +1516,20 @@ img { max-width: 100%; height: auto; }
 .interview-date-option.is-selected { border-color:#5D8AC8; background:#EEF4FE; box-shadow:inset 0 0 0 1px #5D8AC8; }
 .interview-date-option.is-selected strong,.interview-date-option.is-selected span { color:#245A9E; }
 .interview-date-hint { margin:0; color:#6D788A; font-size:11px; }
-.interview-time-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+/* A whole day at fifteen-minute steps is 96 times, so they are grouped into
+   the three parts of a day and one part shows at a time. */
+.interview-period-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-bottom:10px; }
+.interview-period-tab { display:flex; min-width:0; flex-direction:column; align-items:flex-start; gap:2px; padding:9px 10px; border:1px solid #E1E6EE; border-radius:10px; background:#fff; color:#46546A; text-align:left; cursor:pointer; }
+.interview-period-tab:hover:not(:disabled) { border-color:#9CB8DE; background:#F7FAFE; }
+.interview-period-tab strong { color:#27354D; font-size:12px; font-weight:750; }
+.interview-period-tab small { color:#8490A1; font-size:9px; }
+.interview-period-tab i { margin-top:2px; color:#7A8595; font-size:9px; font-style:normal; font-weight:650; }
+.interview-period-tab.is-selected { border-color:#5D8AC8; background:#EEF4FE; box-shadow:inset 0 0 0 1px #5D8AC8; }
+.interview-period-tab.is-selected strong,.interview-period-tab.is-selected i { color:#245A9E; }
+.interview-period-tab:disabled { opacity:.45; cursor:not-allowed; }
+/* Four to a row: fifteen-minute steps mean a lot more buttons than before,
+   and the label is just a clock time. */
+.interview-time-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; max-height:300px; overflow-y:auto; }
 .interview-time-option { display:flex; min-height:55px; flex-direction:column; align-items:flex-start; justify-content:center; gap:3px; padding:8px 10px; border:1px solid #DDE3EC; border-radius:9px; background:#fff; color:#27354D; text-align:left; cursor:pointer; }
 .interview-time-option:hover:not(:disabled) { border-color:#9CB8DE; background:#F7FAFE; }
 .interview-time-option span { font-size:13px; font-weight:750; }

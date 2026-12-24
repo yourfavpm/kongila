@@ -24,7 +24,7 @@
 import { getSupabaseClient, isUndefinedColumn } from './index';
 import type { RequestActor as Actor } from './scope';
 import { recordAudit } from './audit';
-import { notifyUsers } from './notify';
+import { notifyUsers, adminPortalUrl } from './notify';
 import {
   resolveRole,
   storableRole,
@@ -160,9 +160,14 @@ export async function assignAccountManager(
     entityId: organizationId
   });
 
-  const notified = await notifyUsers(userId, 'stage_advanced', {
+  // An operations notice, not stage_advanced: that template is written to a
+  // candidate and told the new manager their application had moved forward.
+  const notified = await notifyUsers(userId, 'ops_role_assigned', {
     stageName: 'Account manager',
-    reason: `You are now the account manager for ${organization.name || organizationId}.`
+    companyName: organization.name || undefined,
+    reason: `${organization.name || 'A client'} has been assigned to you to manage`
+      + ' as their account manager.',
+    actionUrl: adminPortalUrl('/?tab=clients')
   });
   warnings.push(...notified.warnings);
 
@@ -430,9 +435,13 @@ export async function assignTalentManager(
   });
 
   if (managerId) {
-    const notified = await notifyUsers(managerId, 'stage_advanced', {
+    const notified = await notifyUsers(managerId, 'ops_role_assigned', {
       stageName: 'Talent manager',
-      reason: `You are now the talent manager for ${talent.full_name || talentId}.`
+      talentName: talent.full_name || undefined,
+      talentId,
+      reason: `${talent.full_name || 'A candidate'} has been assigned to you to manage`
+        + ' as their talent manager.',
+      actionUrl: adminPortalUrl('/?tab=talent')
     });
     warnings.push(...notified.warnings);
   }

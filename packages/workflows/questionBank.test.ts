@@ -165,3 +165,17 @@ test('counts cover every type, including the ones with nothing in them', () => {
 test('archived questions are not counted', () => {
   assert.equal(bankCounts([q('q1'), q('q2', { archived: true })]).multiple_choice, 1);
 });
+
+test('a snapshot carries the category the question came from', () => {
+  // Without this the scorer filtered the whole paper away and every marked
+  // submission came back 0%.
+  const [snap] = snapshotQuestions([
+    { id: 'q1', type: 'multiple_choice', category_id: 'cat_1', question_text: 'Pick one', correct_answer: 'a' } as any
+  ]);
+  assert.equal(snap.category_id, 'cat_1');
+});
+
+test('a question with no category snapshots as null, not the string undefined', () => {
+  const [snap] = snapshotQuestions([{ id: 'q1', type: 'short_text', question_text: 'Why?' } as any]);
+  assert.equal(snap.category_id, null);
+});

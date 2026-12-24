@@ -3156,6 +3156,20 @@ const OffersSection = ({
     return `${amount.currency} ${Number(amount.amount).toLocaleString()} ${amount.basis || ''}`.trim();
   };
 
+  /**
+   * What reaches their account each month.
+   *
+   * Direct hire only: on the other lines Kongila pays the candidate and
+   * payroll works the net out from the rate, so the offer carries none.
+   * Null when the client has not stated one, never a twelfth of the gross.
+   */
+  const takeHome = (offer: any) => {
+    const net = offer?.takeHome;
+    const value = Number(net?.amount);
+    if (!Number.isFinite(value) || value <= 0) return null;
+    return `${net.currency} ${value.toLocaleString()}`;
+  };
+
   const serviceLabel = (offer: any) => ({
     placement: 'Direct hire',
     outsourcing: 'Outsourced through Kongila',
@@ -3232,6 +3246,8 @@ const OffersSection = ({
           <h2 style={{ margin: '0 0 16px', fontSize: 15.5, fontWeight: 800, color: '#182B49' }}>What you are being offered</h2>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: 16 }}>
             {[
+              // Before the gross. This is the number somebody decides on.
+              [open.takeHome?.label || 'Monthly take-home', takeHome(open) ? `${takeHome(open)} a month, after deductions` : null],
               [amount.label || 'Compensation', amount.amount ? `${amount.currency} ${Number(amount.amount).toLocaleString()} ${amount.basis || ''}`.trim() : null],
               ['Start date', open.proposed_start_date ? new Date(open.proposed_start_date).toLocaleDateString() : null],
               ['End date', open.proposed_end_date ? new Date(open.proposed_end_date).toLocaleDateString() : null],
@@ -3317,6 +3333,11 @@ const OffersSection = ({
               {money(offer)}
               {offer.proposed_start_date ? ` · starting ${new Date(offer.proposed_start_date).toLocaleDateString()}` : ''}
             </div>
+            {takeHome(offer) && (
+              <div style={{ fontSize: 13.5, fontWeight: 750, color: '#15603F', marginTop: 4 }}>
+                {takeHome(offer)} take-home each month
+              </div>
+            )}
             <div style={{ fontSize: 12, color: '#64748B', marginTop: 3 }}>
               {[offer.clientName || offer.client_name, serviceLabel(offer)].filter(Boolean).join(' · ')}
             </div>
@@ -3440,6 +3461,8 @@ const OffersSection = ({
                 ['Role', confirming.role_title],
                 ['Company', confirming.clientName || confirming.client_name],
                 [(confirming.amount || {}).label || 'Compensation', money(confirming)],
+                // Accepting is the moment it matters most.
+                ['Monthly take-home', takeHome(confirming) ? `${takeHome(confirming)} a month` : null],
                 ['Start date', confirming.proposed_start_date ? new Date(confirming.proposed_start_date).toLocaleDateString() : null]
               ].map(([label, value]) => fact(String(label), value))}
             </div>

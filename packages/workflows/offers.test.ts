@@ -18,6 +18,8 @@ import {
   offerHeadlineAmount,
   offerContractValue,
   offerCommercialProblem,
+  offerTakeHome,
+  salaryConsistency,
   offerTermsFingerprint,
   dispatchBlockedReason
 } from './offers.ts';
@@ -183,7 +185,8 @@ test('a direct hire without a salary is not a complete offer', () => {
     role_title: 'Backend Engineer',
     proposed_start_date: '2027-01-05'
   });
-  assert.match(String(problem), /annual salary/i);
+  // 'Annual gross salary' since take-home joined it on the same offer.
+  assert.match(String(problem), /annual gross salary/i);
 });
 
 test('a project without milestoneable basics is not a complete offer', () => {
@@ -224,6 +227,8 @@ test('a complete direct hire passes', () => {
     role_title: 'Backend Engineer',
     currency: 'NGN',
     annual_salary: 14_400_000,
+    // Both figures now, so a candidate can see what reaches their account.
+    monthly_net_salary: 920_000,
     proposed_start_date: '2027-01-05'
   }), null);
 });
@@ -303,4 +308,85 @@ test('an offer approved before fingerprints existed is not stranded', () => {
     role_title: 'Analyst',
     proposed_rate_usd: 3000
   }), null);
+});
+
+// ─── What the candidate takes home ──────────────────────────────────────────
+
+const HIRE = {
+  service_type: 'direct_hire',
+  role_title: 'Backend Engineer',
+  currency: 'NGN',
+  annual_salary: 18_000_000,
+  monthly_net_salary: 1_150_000,
+  proposed_start_date: '2027-02-01'
+};
+
+test('a direct hire states the gross for the year and the take-home each month', () => {
+  const headline = offerHeadlineAmount(HIRE);
+  assert.equal(headline.amount, 18_000_000);
+  assert.equal(headline.basis, 'per year');
+  // The word matters once there are two salary figures on the same offer.
+  assert.equal(headline.label, 'Annual gross salary');
+
+  const home = offerTakeHome(HIRE);
+  assert.equal(home?.amount, 1_150_000);
+  assert.equal(home?.currency, 'NGN');
+  assert.match(home?.basis || '', /per month/);
+});
+
+test('take-home is what the client stated, never a twelfth of the gross', () => {
+  // Deriving it would put a number nobody agreed to in front of somebody
+  // deciding whether to leave their job.
+  const unstated = offerTakeHome({ ...HIRE, monthly_net_salary: null });
+  assert.equal(unstated?.amount, null);
+  assert.notEqual(unstated?.amount, 18_000_000 / 12);
+});
+
+test('only a direct hire has a take-home figure', () => {
+  // On the other lines Kongila pays the candidate and payroll works the net
+  // out from the rate less commission. A second figure would be a second
+  // answer to the same question.
+  for (const service of ['talent_outsourcing', 'project', 'managed_workforce']) {
+    assert.equal(offerTakeHome({ ...HIRE, service_type: service }), null, service);
+  }
+});
+
+test('a direct hire is not complete until the take-home is stated', () => {
+  assert.equal(offerCommercialProblem(HIRE), null);
+  assert.match(
+    String(offerCommercialProblem({ ...HIRE, monthly_net_salary: null })),
+    /take-home/
+  );
+  assert.match(
+    String(offerCommercialProblem({ ...HIRE, annual_salary: null })),
+    /annual gross salary/
+  );
+});
+
+test('take-home that exceeds the gross is flagged, not refused', () => {
+  const wrong = { ...HIRE, monthly_net_salary: 1_800_000 };
+  assert.match(String(salaryConsistency(wrong)), /cannot be the larger figure/);
+  // Flagged, and still submittable: deductions vary and an odd pair is
+  // sometimes right.
+  assert.equal(offerCommercialProblem(wrong), null);
+});
+
+test('a take-home far below the gross is worth a second look', () => {
+  assert.match(String(salaryConsistency({ ...HIRE, monthly_net_salary: 600_000 })), /large deduction/);
+  // A normal Nigerian deduction is nothing like that, and says nothing.
+  assert.equal(salaryConsistency(HIRE), null);
+});
+
+test('nothing is said until both figures exist', () => {
+  assert.equal(salaryConsistency({ ...HIRE, monthly_net_salary: null }), null);
+  assert.equal(salaryConsistency({ ...HIRE, annual_salary: null }), null);
+  assert.equal(salaryConsistency({ ...HIRE, service_type: 'project' }), null);
+});
+
+test('changing the take-home sends the offer back for approval', () => {
+  // A candidate accepted on what reaches their account. Moving it after
+  // approval is a change to the terms, not a correction.
+  const approved = offerTermsFingerprint(HIRE);
+  const moved = offerTermsFingerprint({ ...HIRE, monthly_net_salary: 900_000 });
+  assert.notEqual(approved, moved);
 });

@@ -79,9 +79,25 @@ const isActive = (row: any) => statusOf(row) === 'active';
 const isHistory = (row: any) =>
   ['completed', 'ended', 'terminated', 'closed'].includes(statusOf(row));
 
-/** Executed, waiting for Kongila to activate it. Not a team member yet. */
-const isPending = (row: any) =>
-  !isActive(row) && !isHistory(row);
+/**
+ * Both sides have signed and the contract is waiting on Kongila.
+ *
+ * This was `!isActive && !isHistory`, which is everything else: a draft, a
+ * contract out for signature, one the client had not even opened. All of it
+ * was listed under "These contracts are complete", so a client was told a
+ * contract they had never signed was finished and waiting on us.
+ */
+const EXECUTED = ['pending_start', 'fully_signed', 'signed', 'executed', 'awaiting_activation'];
+const isPending = (row: any) => EXECUTED.includes(statusOf(row));
+
+/**
+ * Still being agreed. Not signed, not Kongila's move, and not workforce.
+ *
+ * Shown rather than hidden, because a contract that disappears between
+ * being drafted and being activated is a contract a client thinks was lost.
+ */
+const isBeingAgreed = (row: any) =>
+  !isActive(row) && !isHistory(row) && !isPending(row);
 
 function when(value?: string | null): string {
   if (!value) return '—';
@@ -138,6 +154,7 @@ export default function MyTeamWorkspace({
 
   const active = useMemo(() => rows.filter(isActive), [rows]);
   const pending = useMemo(() => rows.filter(isPending), [rows]);
+  const beingAgreed = useMemo(() => rows.filter(isBeingAgreed), [rows]);
   const history = useMemo(() => rows.filter(isHistory), [rows]);
 
   /**
@@ -336,6 +353,7 @@ export default function MyTeamWorkspace({
             <OverviewTab
               active={active}
               pending={pending}
+              beingAgreed={beingAgreed}
               history={history}
               teams={teams}
               projects={projects}
@@ -373,7 +391,7 @@ export default function MyTeamWorkspace({
 
 // ─── Overview ────────────────────────────────────────────────────────────────
 
-function OverviewTab({ active, pending, history, teams, projects, onOpenPerson, onOpenContracts, onSeePeople }: any) {
+function OverviewTab({ active, pending, beingAgreed, history, teams, projects, onOpenPerson, onOpenContracts, onSeePeople }: any) {
   const startingSoon = active
     .filter((row: any) => {
       const start = startOf(row);
@@ -412,6 +430,33 @@ function OverviewTab({ active, pending, history, teams, projects, onOpenPerson, 
           {onOpenContracts && (
             <button type="button" onClick={onOpenContracts} style={{ ...inlineButton, marginTop: 12 }}>
               See the agreements
+            </button>
+          )}
+        </Card>
+      )}
+
+      {beingAgreed.length > 0 && (
+        <Card
+          title={`Still being agreed (${beingAgreed.length})`}
+          hint="Not signed yet. These are not part of your team until both sides have signed and Kongila activates them."
+        >
+          <div style={{ display: 'grid', gap: 8 }}>
+            {beingAgreed.map((row: any) => (
+              <div key={row.id} style={listRow}>
+                <div>
+                  <div style={rowTitle}>{nameOf(row)}</div>
+                  <div style={rowSub}>
+                    {roleOf(row)} · {SERVICE_LABELS[serviceOf(row)] || serviceOf(row) || 'Engagement'}
+                    {startOf(row) ? ` · would start ${when(startOf(row))}` : ''}
+                  </div>
+                </div>
+                <StatusChip status={statusOf(row)} label="Being agreed" />
+              </div>
+            ))}
+          </div>
+          {onOpenContracts && (
+            <button type="button" onClick={onOpenContracts} style={{ ...inlineButton, marginTop: 12 }}>
+              Open Contracts &amp; Agreements
             </button>
           )}
         </Card>

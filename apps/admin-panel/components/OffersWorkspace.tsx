@@ -541,6 +541,13 @@ function OfferReview({ offerId, onBack, onChanged }: any) {
               [amount.label || 'Compensation', amount.amount
                 ? `${amount.currency} ${Number(amount.amount).toLocaleString()} ${amount.basis || ''}`.trim()
                 : 'Not set'],
+              // Approving an offer approves what the candidate takes home,
+              // so the reviewer has to be shown it.
+              // Typed as a tuple: a bare nested array widens to any[] and the
+              // whole rows array stops matching [string, any][].
+              ...(offer.takeHome ? [[offer.takeHome.label || 'Monthly take-home', offer.takeHome.amount
+                ? `${offer.takeHome.currency} ${Number(offer.takeHome.amount).toLocaleString()} ${offer.takeHome.basis || ''}`.trim()
+                : 'Not set'] as [string, any]] : []),
               ['Start date', when(offer.proposed_start_date)],
               ['Seats', offer.seats],
               ['Approved by', offer.approvedByName]
@@ -656,6 +663,9 @@ function OfferReview({ offerId, onBack, onChanged }: any) {
         <Facts rows={[
           [amount.label || 'Compensation', amount.amount
             ? `${amount.currency} ${Number(amount.amount).toLocaleString()} ${amount.basis || ''}`.trim()
+            : null],
+          [offer.takeHome?.label || 'Monthly take-home', offer.takeHome?.amount
+            ? `${offer.takeHome.currency} ${Number(offer.takeHome.amount).toLocaleString()} ${offer.takeHome.basis || ''}`.trim()
             : null],
           ['Total value', offer.totalValue && offer.totalValue !== amount.amount
             ? `${amount.currency} ${Number(offer.totalValue).toLocaleString()}`

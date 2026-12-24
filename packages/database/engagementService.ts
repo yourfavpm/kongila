@@ -449,9 +449,10 @@ export async function updateEngagementSupervisor(
     entityId: String(assignment.id)
   });
   if (supervisorId && supervisorId !== oldId) {
-    await notifyUsers(supervisorId, 'stage_advanced', {
+    await notifyUsers(supervisorId, 'ops_role_assigned', {
       stageName: 'Engagement supervisor',
-      reason: 'You have been assigned as supervisor for an active engagement.'
+      reason: 'An active engagement has been assigned to you to supervise.',
+      actionUrl: adminPortalUrl('/?tab=engagements')
     }, { sourceRecordId: String(assignment.id) });
   }
   return { ok: true as const, status: 200, data: { ...updated, supervisor: supervisor ? { id: supervisor.id, name: supervisor.name || supervisor.email } : null } };

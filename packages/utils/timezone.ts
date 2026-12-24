@@ -294,21 +294,88 @@ export function timeZoneOptions(viewer = viewerTimeZone()): Array<{ value: strin
 }
 
 /**
+ * Every wall-clock time in a day at a given step, as 'HH:MM'.
+ *
+ * Fifteen minutes by default. A step that does not divide the hour is fine;
+ * the walk is in minutes from midnight, so 20 or 25 work as well as 15.
+ */
+export function dayTimes(stepMinutes = 15): string[] {
+  const raw = Math.floor(Number(stepMinutes));
+  const step = Number.isFinite(raw) && raw > 0 ? raw : 15;
+  const times: string[] = [];
+  for (let minute = 0; minute < 24 * 60; minute += step) {
+    times.push(
+      `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`
+    );
+  }
+  return times;
+}
+
+/**
+ * The parts of a day a picker groups its times under.
+ *
+ * A whole day at fifteen-minute steps is ninety-six times. Shown as one grid
+ * that is a wall of buttons, so a picker shows one part at a time.
+ */
+export const SLOT_PERIODS = [
+  { key: 'morning', label: 'Morning', note: '12am to 11:45am' },
+  { key: 'afternoon', label: 'Afternoon', note: '12pm to 5:45pm' },
+  { key: 'evening', label: 'Evening', note: '6pm to 11:45pm' }
+] as const;
+
+export type SlotPeriod = typeof SLOT_PERIODS[number]['key'];
+
+/** Which part of the day an 'HH:MM' falls in. */
+export function slotPeriod(time: string): SlotPeriod {
+  const hour = Number(String(time ?? '').slice(0, 2));
+  if (!Number.isFinite(hour) || hour < 12) return 'morning';
+  return hour < 18 ? 'afternoon' : 'evening';
+}
+
+export interface SlotOptions {
+  /** How many dates to offer. */
+  days?: number;
+  /** 0 starts today, 1 starts tomorrow. */
+  startInDays?: number;
+  now?: Date;
+  /** Minutes between one offered time and the next. 15 by default. */
+  stepMinutes?: number;
+  /**
+   * Whole hours only, for a caller that wants a short fixed list.
+   * Overrides stepMinutes. Kept for callers written before the day opened up.
+   */
+  hours?: number[];
+  /** Leave Saturdays and Sundays out. False by default. */
+  weekdaysOnly?: boolean;
+}
+
+/**
  * Candidate slots for a scheduling picker.
  *
  * The modal used to offer four slots hardcoded to 20-22 July 2026, which are
  * in the past, so the client's main route to an interview offered only
- * expired dates. These are generated from today, on weekdays, in the zone the
- * scheduler picked.
+ * expired dates. These are generated from today in the zone the scheduler
+ * picked.
+ *
+ * There is no longer a working-hours window or a weekday rule. Kongila places
+ * people across timezones, and a candidate in Lagos interviewing with a client
+ * in Los Angeles has no mutually convenient weekday morning; the hours this
+ * used to refuse were often the only ones that worked. Callers that still want
+ * a short list pass `hours`, and a caller that wants the old behaviour passes
+ * `weekdaysOnly: true`.
  */
 export function generateSlots(
   zone: string,
-  options?: { days?: number; hours?: number[]; startInDays?: number; now?: Date }
+  options?: SlotOptions
 ): Array<{ date: string; time: string; iso: string }> {
   const days = options?.days ?? 5;
-  const hours = options?.hours ?? [9, 11, 14, 16];
   const startInDays = options?.startInDays ?? 0;
+  const weekdaysOnly = options?.weekdaysOnly ?? false;
   const tz = isValidTimeZone(zone) ? zone : 'UTC';
+
+  const times = Array.isArray(options?.hours)
+    ? options!.hours.map(hour => `${String(hour).padStart(2, '0')}:00`)
+    : dayTimes(options?.stepMinutes ?? 15);
 
   const slots: Array<{ date: string; time: string; iso: string }> = [];
   const current = options?.now && !Number.isNaN(options.now.getTime()) ? options.now : new Date();
@@ -316,16 +383,20 @@ export function generateSlots(
   if (!today) return slots;
   const now = current.getTime();
 
+  // The walk is capped so a caller asking for weekdays only cannot spin
+  // forever, and it has to be wider than `days` to cover the weekends it steps
+  // over on the way.
   let offered = 0;
-  for (let dayOffset = startInDays; dayOffset < startInDays + 21 && offered < days; dayOffset++) {
+  for (let dayOffset = startInDays; dayOffset < startInDays + days + 21 && offered < days; dayOffset++) {
     const cursor = new Date(`${today.date}T12:00:00Z`);
     cursor.setUTCDate(cursor.getUTCDate() + dayOffset);
-    const weekday = cursor.getUTCDay();
-    if (weekday === 0 || weekday === 6) continue;
+    if (weekdaysOnly) {
+      const weekday = cursor.getUTCDay();
+      if (weekday === 0 || weekday === 6) continue;
+    }
 
     const date = cursor.toISOString().slice(0, 10);
-    for (const hour of hours) {
-      const time = `${String(hour).padStart(2, '0')}:00`;
+    for (const time of times) {
       const iso = wallClockToUtc(date, time, tz);
       if (iso && new Date(iso).getTime() > now) slots.push({ date, time, iso });
     }

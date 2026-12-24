@@ -377,6 +377,11 @@ function OfferDetail({ offer, onBack, onChanged, onOpenDraft }: any) {
           [amount.label || 'Compensation', amount.amount
             ? `${amount.currency} ${Number(amount.amount).toLocaleString()} ${amount.basis || ''}`.trim()
             : null],
+          // Direct hire only. takeHome is null on the lines where Kongila
+          // pays the candidate and payroll works the net out from the rate.
+          [offer.takeHome?.label || 'Monthly take-home', offer.takeHome?.amount
+            ? `${offer.takeHome.currency} ${Number(offer.takeHome.amount).toLocaleString()} ${offer.takeHome.basis || ''}`.trim()
+            : null],
           ['Total value', offer.totalValue && offer.totalValue !== amount.amount
             ? `${amount.currency} ${Number(offer.totalValue).toLocaleString()}`
             : null],

@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { salaryConsistency } from '@kongila/workflows';
+
 import { apiFetch } from '../lib/apiFetch';
 import { uploadFile, fileSizeLabel } from '../lib/uploadFile';
 
@@ -391,7 +393,17 @@ function validate(fields: Record<string, any>, milestones: Milestone[], line: Se
   }
 
   if (line === 'placement' && !positive(fields.annual_salary)) {
-    problems.push({ step: 'compensation', message: 'A direct hire needs an annual salary.' });
+    problems.push({ step: 'compensation', message: 'A direct hire needs an annual gross salary.' });
+  }
+
+  // A candidate weighing up whether to leave a job is weighing up what
+  // reaches their account, not a yearly gross they have to work backwards
+  // from. Required, so no offer goes out without it.
+  if (line === 'placement' && !positive(fields.monthly_net_salary)) {
+    problems.push({
+      step: 'compensation',
+      message: 'A direct hire needs the monthly take-home salary, so the candidate can see what they are paid each month.'
+    });
   }
 
   if (line === 'outsourcing') {
@@ -539,6 +551,15 @@ function CompensationStep({ fields, set, line, problems }: any) {
             <input style={input} type="number" min={0} inputMode="decimal"
               value={fields.annual_salary ?? ''}
               onChange={e => set({ annual_salary: e.target.value })} />
+          </Field>
+        )}
+
+        {line === 'placement' && (
+          <Field label="Monthly take-home salary" required
+            hint={takeHomeHint(fields)}>
+            <input style={input} type="number" min={0} inputMode="decimal"
+              value={fields.monthly_net_salary ?? ''}
+              onChange={e => set({ monthly_net_salary: e.target.value })} />
           </Field>
         )}
 
@@ -1269,6 +1290,25 @@ function Row({ children }: any) {
       {children}
     </div>
   );
+}
+
+/**
+ * What to say under the take-home field.
+ *
+ * Usually what the figure means. Where it cannot sit alongside the gross,
+ * the warning instead: shown, not enforced, because deductions differ by
+ * employer and an odd-looking pair is sometimes the right one.
+ */
+function takeHomeHint(fields: Record<string, any>) {
+  const warning = salaryConsistency({
+    service_type: 'hire_talent',
+    annual_salary: fields.annual_salary,
+    monthly_net_salary: fields.monthly_net_salary
+  });
+  if (warning) {
+    return <strong style={{ color: '#B45309', fontWeight: 650 }}>{warning}</strong>;
+  }
+  return "What reaches the candidate's account each month, after tax, pension and any other deductions.";
 }
 
 function Field({ label, hint, required, children }: any) {

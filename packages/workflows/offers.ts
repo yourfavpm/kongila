@@ -272,7 +272,9 @@ export function offerHeadlineAmount(offer: any): OfferAmount {
   if (line === 'placement') {
     const salary = money(offer?.annual_salary);
     if (salary !== null) {
-      return { amount: salary, currency, basis: 'per year', label: 'Annual salary' };
+      // 'Annual salary' was ambiguous next to a take-home figure. It has
+      // always been the gross; now it says so.
+      return { amount: salary, currency, basis: 'per year', label: 'Annual gross salary' };
     }
     // Pre-migration row: a monthly rate is all there is. Say so rather than
     // multiplying by twelve and presenting the guess as the agreed salary.
@@ -314,6 +316,57 @@ export function offerHeadlineAmount(offer: any): OfferAmount {
   };
 }
 
+/**
+ * What the candidate takes home each month.
+ *
+ * Entered by the client, not derived from the gross. Nigerian PAYE, pension
+ * and any employer-specific deductions vary enough that a twelfth of the
+ * gross minus a guessed tax rate would be a number nobody agreed to, and a
+ * candidate reading it would plan around it.
+ *
+ * Only direct hire. On the other lines Kongila pays the candidate and
+ * payroll computes the net from the rate less commission, so a second
+ * figure entered by hand would be a second answer to the same question.
+ */
+export function offerTakeHome(offer: any): OfferAmount | null {
+  if (serviceLineOf(offer?.service_type) !== 'placement') return null;
+  return {
+    amount: money(offer?.monthly_net_salary),
+    currency: currencyOf(offer),
+    basis: 'per month, after deductions',
+    label: 'Monthly take-home'
+  };
+}
+
+/**
+ * Whether the take-home and the gross can both be true.
+ *
+ * Returns a sentence to show the client, or null when there is nothing to
+ * say. It warns and does not block: deductions differ by employer and by
+ * state, a pair that looks odd is sometimes right, and refusing an offer
+ * over arithmetic Kongila is guessing at would stop real hires.
+ */
+export function salaryConsistency(offer: any): string | null {
+  if (serviceLineOf(offer?.service_type) !== 'placement') return null;
+  const gross = money(offer?.annual_salary);
+  const net = money(offer?.monthly_net_salary);
+  if (gross === null || net === null) return null;
+
+  const netPerYear = net * 12;
+  if (netPerYear > gross) {
+    return 'The monthly take-home comes to more over a year than the annual gross salary. '
+      + 'Take-home is what is left after deductions, so it cannot be the larger figure. '
+      + 'Check both before sending.';
+  }
+  // Below about half the gross is possible but unusual enough to be worth a
+  // second look; it is most often a figure typed into the wrong box.
+  if (netPerYear < gross * 0.5) {
+    return 'The monthly take-home is less than half the annual gross salary once a year is counted. '
+      + 'That is a large deduction. Check the two figures are the right way round.';
+  }
+  return null;
+}
+
 /** The total value of a managed workforce offer: rate times seats. */
 export function offerContractValue(offer: any): number | null {
   const headline = offerHeadlineAmount(offer);
@@ -351,7 +404,13 @@ export function offerCommercialProblem(offer: any): string | null {
 
   if (line === 'placement') {
     if (money(offer?.annual_salary) === null) {
-      return 'A direct hire needs an annual salary.';
+      return 'A direct hire needs an annual gross salary.';
+    }
+    // Required, not optional. A candidate deciding whether to leave a job
+    // is deciding on what reaches their account, and an offer that states
+    // only the gross leaves them to guess at it.
+    if (money(offer?.monthly_net_salary) === null) {
+      return 'A direct hire needs the monthly take-home salary, so the candidate can see what they are paid each month.';
     }
     return null;
   }
@@ -406,6 +465,7 @@ export const APPROVED_TERM_FIELDS = [
   'currency',
   'proposed_rate_usd',
   'annual_salary',
+  'monthly_net_salary',
   'project_fee_usd',
   'seats',
   'payment_model',

@@ -45,6 +45,7 @@ import {
   interviewTransition,
   interviewStageToDb,
   explainInterviewTransition,
+  normalizeOfferStage,
   type InterviewEvent as InterviewFlowEvent
 } from '@kongila/workflows';
 import { interviewInstant, formatInstantInZone, wallClockToUtc } from '@kongila/utils';
@@ -823,6 +824,32 @@ export async function scheduleInterview(
       );
       if (live.length >= rules.maxInterviews) {
         return fail(409, `There have already been ${rules.maxInterviews} interviews with this candidate for this request.`);
+      }
+    }
+
+    // An offer already made closes the interview stage for this pairing.
+    // The client portal disables the button, but a disabled button is a
+    // suggestion and this is the rule: a candidate deciding whether to
+    // accept a job should not be asked to interview for it again.
+    if (requestId) {
+      const { data: offerRows, error: offerError } = await supabase
+        .from('offers')
+        .select('status')
+        .eq('request_id', requestId)
+        .eq('talent_id', String(input.talentId));
+      if (offerError) {
+        // Not a reason to refuse the interview: a lookup that failed is
+        // not an offer that exists. Logged so it is not invisible.
+        console.warn('[interviewService] offer check before interview failed:', offerError.message);
+      } else {
+        const blocking = (offerRows || [])
+          .map((row: any) => normalizeOfferStage(row?.status))
+          .filter((stage: string) => stage !== 'withdrawn' && stage !== 'expired');
+        if (blocking.length > 0) {
+          return fail(409,
+            'This candidate already has an offer on this role, so an interview cannot be requested. '
+            + 'Withdraw the offer first if you need to go back to interviewing.');
+        }
       }
     }
 
@@ -1889,8 +1916,14 @@ export async function rateInterview(
     const interview = await loadInterview(input.interviewId);
     if (!interview) return fail(404, 'Interview not found.');
     if (!actorOwnsInterview(actor, interview)) return fail(403, 'That interview is not yours.');
-    if (normalizeInterviewStage(interview.status) !== 'completed') {
-      return fail(409, 'Interview feedback can be added once Operations has recorded the evaluation.');
+    // Once the interview has actually happened, not once operations has
+    // finished with it. Requiring 'completed' meant the client was emailed
+    // for their opinion the moment the interview was marked held, and then
+    // refused when they tried to give it, until operations had already
+    // recorded the evaluation that the opinion was meant to inform.
+    const stage = normalizeInterviewStage(interview.status);
+    if (stage !== 'held' && stage !== 'completed') {
+      return fail(409, 'Interview feedback can be added once the interview has taken place.');
     }
 
     const supabase = getSupabaseClient();
@@ -1910,8 +1943,8 @@ export async function rateInterview(
     await writeAudit(
       actor,
       'Rate Interview',
-      `"${interview.title}" marked complete` +
-      (input.rating ? ` with a ${input.rating}-star rating.` : '.')
+      `"${interview.title}": the client recorded their feedback` +
+      (input.rating ? `, rating it ${input.rating} of 5.` : '.')
     ,
       String(interview.id)
     );

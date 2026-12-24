@@ -772,6 +772,27 @@ export default function KongilaWeb({
         }
         setInterviews(Array.from(mergedInterviews.values()));
 
+        // Contracts, from their own authenticated route.
+        //
+        // Nothing loaded these. `contracts` was declared, handed to the
+        // dashboard, read by all four tabs of Contracts & Agreements, and
+        // never filled: the only setContracts in this file is an optimistic
+        // update to a row that was never there. So the screen read zero
+        // across the board however many contracts a client had, and a
+        // document sent to them for signature was invisible.
+        //
+        // /api/contracts scopes to the company and attaches the per-party
+        // document workflow the tabs read.
+        const contractResponse = activeUser?.role === 'client' || activeUser?.role === 'talent'
+          ? await apiFetch('/api/contracts').catch(() => null)
+          : null;
+        if (contractResponse?.ok) {
+          const contractBody = await contractResponse.json().catch(() => ({}));
+          setContracts(Array.isArray(contractBody?.contracts) ? contractBody.contracts : []);
+        } else if (contractResponse) {
+          console.error('[contracts] could not be loaded:', contractResponse.status);
+        }
+
         setDocuments(dbData.documents || []);
         setRequestActivityLogs(dbData.requestActivityLogs || []);
         // Assessment data for talent side

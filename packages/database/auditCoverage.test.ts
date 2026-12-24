@@ -131,9 +131,28 @@ function scan(): { writing: Finding[]; audited: Set<string> } {
       return found;
     };
 
+    /**
+     * The chained call a line belongs to.
+     *
+     * `createHmac(...)`, `.update(...)` and `.digest(...)` are one statement
+     * split over three lines, so the line holding `.update(` carries nothing
+     * that says it is a hash. Walking back over the leading-dot continuation
+     * lines reaches the head of the chain, and stops there: a real write
+     * three lines below a hash is still a write, which a fixed-size window
+     * around the line would have excused.
+     */
+    const chainHead = (index: number): string => {
+      let at = index;
+      while (at > 0 && lines[at].trim().startsWith('.')) at--;
+      return lines.slice(at, index + 1).join('\n');
+    };
+
     lines.forEach((line, i) => {
-      // A crypto digest is not a table. This caught two functions out.
-      const isHash = line.includes('createHash') || line.includes('.digest(');
+      // A crypto digest is not a table. This caught two functions out, and
+      // then caught the same two again once the hashing moved onto its own
+      // line: node:crypto calls the method that feeds a digest `update`.
+      const isHash = line.includes('.digest(')
+        || /createHash\s*\(|createHmac\s*\(/.test(chainHead(i));
       const found = owner(i);
       if (!found) return;
       const [name, exported] = found;

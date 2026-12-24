@@ -14,6 +14,9 @@ import {
   formatForBothParties,
   interviewInstant,
   generateSlots,
+  dayTimes,
+  slotPeriod,
+  SLOT_PERIODS,
   isValidTimeZone,
   allTimeZoneNames,
   allTimeZoneChoices,
@@ -101,15 +104,13 @@ test('an unknown zone falls back to UTC instead of throwing', () => {
   assert.equal(wallClockToUtc('2026-11-10', '15:00', 'Mars/Olympus'), '2026-11-10T15:00:00.000Z');
 });
 
-test('offered slots are in the future and on weekdays', () => {
+test('offered slots are always in the future', () => {
   // The modal used to offer four slots hardcoded to 20-22 July 2026.
   const slots = generateSlots('Africa/Lagos');
   assert.ok(slots.length > 0);
   const now = Date.now();
   for (const slot of slots) {
     assert.ok(new Date(slot.iso).getTime() > now, `${slot.date} ${slot.time} is in the past`);
-    const weekday = new Date(`${slot.date}T12:00:00Z`).getUTCDay();
-    assert.ok(weekday !== 0 && weekday !== 6, `${slot.date} is a weekend`);
   }
 });
 
@@ -173,4 +174,68 @@ test('a curated zone keeps the abbreviation people say out loud', () => {
 test('a stored zone this runtime does not know shows as itself, not blank', () => {
   // How a saved preference silently disappears from a form.
   assert.equal(timeZoneLabel('Mars/Olympus_Mons'), 'Mars/Olympus_Mons');
+});
+
+// ─── A day with no working hours and no weekday rule ────────────────────────
+
+test('a day is offered in fifteen-minute steps, around the clock', () => {
+  const now = new Date('2026-12-28T00:00:00.000Z');
+  const slots = generateSlots('UTC', { days: 1, startInDays: 1, now });
+  const times = slots.map(slot => slot.time);
+
+  assert.equal(times.length, 96);
+  assert.equal(times[0], '00:00');
+  assert.equal(times[1], '00:15');
+  assert.equal(times.at(-1), '23:45');
+
+  // The hours the old window refused. A Lagos candidate and a Los Angeles
+  // client have no convenient weekday morning between them.
+  for (const time of ['02:30', '07:45', '21:15', '23:30']) {
+    assert.ok(times.includes(time), `${time} is not offered`);
+  }
+});
+
+test('weekends are offered unless a caller asks for weekdays only', () => {
+  // 2027-01-01 is a Friday, so this window covers a Saturday and a Sunday.
+  const now = new Date('2027-01-01T00:00:00.000Z');
+  const open = generateSlots('UTC', { days: 5, startInDays: 1, now, stepMinutes: 60 });
+  const weekendDates = [...new Set(open.map(slot => slot.date))]
+    .filter(date => [0, 6].includes(new Date(`${date}T12:00:00Z`).getUTCDay()));
+  assert.ok(weekendDates.length > 0, 'no weekend date was offered');
+
+  const closed = generateSlots('UTC', { days: 5, startInDays: 1, now, stepMinutes: 60, weekdaysOnly: true });
+  for (const slot of closed) {
+    const weekday = new Date(`${slot.date}T12:00:00Z`).getUTCDay();
+    assert.ok(weekday !== 0 && weekday !== 6, `${slot.date} is a weekend`);
+  }
+  // Still five dates, reached by stepping over the weekend rather than stopping.
+  assert.equal(new Set(closed.map(slot => slot.date)).size, 5);
+});
+
+test('one day of slots fits under the availability check cap of 100', () => {
+  // checkInterviewAvailability refuses more than 100 proposed slots, so the
+  // picker checks one date at a time. 96 is the whole day.
+  const now = new Date('2026-12-28T00:00:00.000Z');
+  assert.ok(generateSlots('UTC', { days: 1, startInDays: 1, now }).length <= 100);
+});
+
+test('a time lands in the part of the day a reader would call it', () => {
+  assert.equal(slotPeriod('00:00'), 'morning');
+  assert.equal(slotPeriod('11:45'), 'morning');
+  assert.equal(slotPeriod('12:00'), 'afternoon');
+  assert.equal(slotPeriod('17:45'), 'afternoon');
+  assert.equal(slotPeriod('18:00'), 'evening');
+  assert.equal(slotPeriod('23:45'), 'evening');
+  // Every period is reachable, and nothing falls outside one.
+  const covered = new Set(dayTimes().map(slotPeriod));
+  assert.equal(covered.size, SLOT_PERIODS.length);
+});
+
+test('a step that does not divide the hour still walks the day', () => {
+  const times = dayTimes(25);
+  assert.equal(times[0], '00:00');
+  assert.equal(times[1], '00:25');
+  assert.equal(times[2], '00:50');
+  assert.equal(times[3], '01:15');
+  assert.ok(times.every(time => /^\d{2}:\d{2}$/.test(time)));
 });

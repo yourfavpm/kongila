@@ -41,6 +41,26 @@ function asList(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [value];
 }
 
+/**
+ * Whether a question belongs to the paper being scored.
+ *
+ * The question bank is shared, so a live question set has to be narrowed to
+ * the categories this assessment picked. A snapshot is a different thing:
+ * it is already the exact paper that was sat. The first snapshots carried no
+ * category, and narrowing those by category dropped every question, which
+ * left no marks available, which scored the paper zero and, with nothing
+ * left unmarked, called that zero final.
+ *
+ * So a question that names no category is taken to be part of the paper it
+ * was handed in with. That is right for a snapshot and harmless for a live
+ * set, where the category is always there.
+ */
+function inPaper(categories: Set<string>, question: ScoredQuestion): boolean {
+  const category = question.category_id;
+  if (category === undefined || category === null || String(category).trim() === '') return true;
+  return categories.has(String(category));
+}
+
 /** Whether a given answer matches the key, order ignored. */
 export function answerMatches(correct: unknown, given: unknown): boolean {
   const key = asList(correct).map(v => String(v));
@@ -75,7 +95,7 @@ export function scoreAssessment(
 
   for (const question of questions || []) {
     if (!question || !question.id) continue;
-    if (!inAssessment.has(String(question.category_id))) continue;
+    if (!inPaper(inAssessment, question)) continue;
 
     const reply = given[question.id];
 
@@ -178,7 +198,7 @@ export function finalAssessmentScore(
 
   for (const question of questions || []) {
     if (!question || !question.id) continue;
-    if (!inAssessment.has(String(question.category_id))) continue;
+    if (!inPaper(inAssessment, question)) continue;
 
     if (question.type === MULTIPLE_CHOICE) {
       const weight = Number(question.scoring_weight);
